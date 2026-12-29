@@ -170,7 +170,6 @@ public sealed class SonglistDetailViewModel : ObservableObject, IDisposable
         to.Artwork = from.Artwork;
         to.EmbeddedLyrics = from.EmbeddedLyrics;
         to.ReplayGain = from.ReplayGain;
-        to.SampleRate = from.SampleRate;
         to.MetadataLoaded = true;
     }
 

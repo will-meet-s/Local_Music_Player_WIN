@@ -44,9 +44,6 @@ public sealed class Preferences
     /// <summary>默认开启：有标签就用，没标签的文件本来也不受影响。</summary>
     public bool ReplayGainEnabled { get; set; } = true;
 
-    /// <summary>默认关闭：独占期间其他程序发不出声，且与无缝播放冲突。</summary>
-    public bool ExclusiveOutputEnabled { get; set; }
-
     // 桌面歌词
     public bool DesktopLyricsEnabled { get; set; }
     public double DesktopLyricsLeft { get; set; } = double.NaN;

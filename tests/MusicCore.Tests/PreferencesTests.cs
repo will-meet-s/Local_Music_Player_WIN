@@ -12,6 +12,7 @@ namespace MusicCore.Tests;
 public class PreferencesTests
 {
     // 基线格式样本：字段顺序、缩进、枚举按名字、NaN 写成命名字面量，都对照基线 7775f6f 的 JsonOptions。
+    // 其中 ExclusiveOutputEnabled 是 MPC-749 已移除的旧键，留在样本里代表老用户的文件。
     private const string BaselineJson = """
         {
           "LastFolder": "D:\\测试 曲库\\S",
@@ -46,7 +47,6 @@ public class PreferencesTests
         Assert.Equal(NowPlayingLayout.LyricsOnly, prefs.NowPlayingLayout);
         Assert.Equal(0.35, prefs.BackgroundOpacity, 4);
         Assert.False(prefs.ReplayGainEnabled);
-        Assert.True(prefs.ExclusiveOutputEnabled);
         Assert.True(prefs.DesktopLyricsEnabled);
         Assert.Equal(120.5, prefs.DesktopLyricsLeft, 4);
         Assert.Equal(64, prefs.DesktopLyricsTop, 4);
@@ -54,6 +54,36 @@ public class PreferencesTests
         Assert.Equal(50, prefs.DesktopLyricsFontSize, 4);
         Assert.True(prefs.DesktopLyricsLocked);
         Assert.Equal("#FFA7F3D0", prefs.DesktopLyricsColor);
+    }
+
+    /// <summary>MPC-749：独占输出已移除。老用户的 settings.json 里还留着 <c>ExclusiveOutputEnabled</c>，
+    /// 读取时必须忽略它而不是整份回退默认值，下次保存时这个键随之消失。</summary>
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void Parse_LegacyExclusiveOutputKey_IsIgnoredAndOtherSettingsKept(string legacyValue)
+    {
+        var json = BaselineJson.Replace(
+            "\"ExclusiveOutputEnabled\": true", $"\"ExclusiveOutputEnabled\": {legacyValue}");
+
+        var prefs = Preferences.Parse(json);
+
+        Assert.Equal(@"D:\测试 曲库\S", prefs.LastFolder);
+        Assert.Equal(PlayMode.RepeatOne, prefs.PlayMode);
+        Assert.Equal(0.37, prefs.Volume, 4);
+        Assert.Equal(TrackSortOrder.Artist, prefs.SortOrder);
+        Assert.False(prefs.SortAscending);
+        Assert.Equal(NowPlayingLayout.LyricsOnly, prefs.NowPlayingLayout);
+        Assert.Equal(0.35, prefs.BackgroundOpacity, 4);
+        Assert.False(prefs.ReplayGainEnabled);
+        Assert.True(prefs.DesktopLyricsEnabled);
+        Assert.Equal(120.5, prefs.DesktopLyricsLeft, 4);
+        Assert.Equal(64, prefs.DesktopLyricsTop, 4);
+        Assert.Equal(900, prefs.DesktopLyricsWidth, 4);
+        Assert.Equal(50, prefs.DesktopLyricsFontSize, 4);
+        Assert.True(prefs.DesktopLyricsLocked);
+        Assert.Equal("#FFA7F3D0", prefs.DesktopLyricsColor);
+        Assert.DoesNotContain("ExclusiveOutputEnabled", prefs.Serialize());
     }
 
     [Fact]
@@ -69,7 +99,6 @@ public class PreferencesTests
             NowPlayingLayout = NowPlayingLayout.ArtworkOnly,
             BackgroundOpacity = 0.9,
             ReplayGainEnabled = false,
-            ExclusiveOutputEnabled = true,
             DesktopLyricsEnabled = true,
             DesktopLyricsLeft = 12.5,
             DesktopLyricsTop = 34.25,
@@ -90,7 +119,6 @@ public class PreferencesTests
         Assert.Equal(original.NowPlayingLayout, restored.NowPlayingLayout);
         Assert.Equal(original.BackgroundOpacity, restored.BackgroundOpacity, 6);
         Assert.Equal(original.ReplayGainEnabled, restored.ReplayGainEnabled);
-        Assert.Equal(original.ExclusiveOutputEnabled, restored.ExclusiveOutputEnabled);
         Assert.Equal(original.DesktopLyricsEnabled, restored.DesktopLyricsEnabled);
         Assert.Equal(original.DesktopLyricsLeft, restored.DesktopLyricsLeft, 6);
         Assert.Equal(original.DesktopLyricsTop, restored.DesktopLyricsTop, 6);
@@ -174,7 +202,6 @@ public class PreferencesTests
         Assert.Equal(defaults.NowPlayingLayout, prefs.NowPlayingLayout);
         Assert.Equal(defaults.BackgroundOpacity, prefs.BackgroundOpacity, 4);
         Assert.Equal(defaults.ReplayGainEnabled, prefs.ReplayGainEnabled);
-        Assert.Equal(defaults.ExclusiveOutputEnabled, prefs.ExclusiveOutputEnabled);
         Assert.Equal(defaults.DesktopLyricsEnabled, prefs.DesktopLyricsEnabled);
         Assert.Equal(defaults.DesktopLyricsLocked, prefs.DesktopLyricsLocked);
         Assert.Equal(defaults.DesktopLyricsColor, prefs.DesktopLyricsColor);

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using MusicCore.Models;
 using MusicCore.Playback;
+using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using Xunit;
 
@@ -38,11 +39,11 @@ public sealed class PlayerEngineGaplessTests : IDisposable
         catch (IOException) { /* 清理失败不影响测试结论 */ }
     }
 
-    /// <summary>生成一个 48kHz、立体声、IEEE float、0.05 秒的 wav 文件，与播放管线格式相同，不需要重采样。</summary>
-    private PlayableItem MakeItem(string fileName)
+    /// <summary>生成一个立体声、IEEE float、0.05 秒的 wav 文件。默认 48kHz，与播放管线格式相同，不需要重采样。</summary>
+    private PlayableItem MakeItem(string fileName, int sampleRate = 48000)
     {
         var path = Path.Combine(_root, fileName);
-        var format = WaveFormat.CreateIeeeFloatWaveFormat(48000, 2);
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2);
 
         using (var writer = new WaveFileWriter(path, format))
         {
@@ -117,6 +118,25 @@ public sealed class PlayerEngineGaplessTests : IDisposable
         Assert.Equal(new[] { fixture.Items[1].Path, fixture.Items[2].Path }, fixture.Advanced);
     }
 
+    /// <summary>MPC-749：输出固定走共享模式，相邻曲目采样率不同时重采样进同一条管线，
+    /// 照常预加载、无缝切换，不重建设备。</summary>
+    [Fact]
+    public void MixedSampleRates_SwitchGaplesslyOnOneSharedModeDevice()
+    {
+        var items = new[]
+        {
+            MakeItem("r44.wav", 44100),
+            MakeItem("r96.wav", 96000),
+            MakeItem("r48.wav"),
+        };
+        using var fixture = new EngineFixture(items, PlayMode.Sequential);
+
+        fixture.Drive();
+
+        Assert.Equal(new[] { items[1].Path, items[2].Path }, fixture.Advanced);
+        Assert.Equal(new[] { (AudioClientShareMode.Shared, 120) }, fixture.CreatedOutputs);
+    }
+
     /// <summary>假输出设备：只记录状态，`Pump` 模拟音频线程取一次数据。</summary>
     private sealed class FakeWavePlayer : IWavePlayer
     {
@@ -166,6 +186,7 @@ public sealed class PlayerEngineGaplessTests : IDisposable
 
         public IReadOnlyList<PlayableItem> Items { get; }
         public List<string> Advanced { get; } = new();
+        public List<(AudioClientShareMode Mode, int Latency)> CreatedOutputs { get; } = new();
         public bool Exhausted { get; private set; }
         public bool InRead { get; private set; }
 
@@ -183,7 +204,14 @@ public sealed class PlayerEngineGaplessTests : IDisposable
             _previousContext = SynchronizationContext.Current;
             SynchronizationContext.SetSynchronizationContext(_syncContext);
 
-            _engine = new PlayerEngine { OutputFactory = (_, _) => _output };
+            _engine = new PlayerEngine
+            {
+                OutputFactory = (mode, latency) =>
+                {
+                    CreatedOutputs.Add((mode, latency));
+                    return _output;
+                }
+            };
             _engine.ProvideNext = () =>
             {
                 ProvideNextGuard?.Invoke();

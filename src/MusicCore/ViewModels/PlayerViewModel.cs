@@ -77,7 +77,6 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
         _nowPlayingLayout = _preferences.NowPlayingLayout;
         _backgroundOpacity = Preferences.ClampOpacity(_preferences.BackgroundOpacity);
         _replayGainEnabled = _preferences.ReplayGainEnabled;
-        _exclusiveOutputEnabled = _preferences.ExclusiveOutputEnabled;
         _desktopLyricsEnabled = _preferences.DesktopLyricsEnabled;
         _isNowPlayingDrawerOpen = _preferences.NowPlayingDrawerOpen;
 
@@ -91,7 +90,6 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
         };
 
         _engine.Volume = _volume;
-        _engine.ExclusiveMode = _exclusiveOutputEnabled;
         WireEngine();
 
         ChooseFolderCommand = new RelayCommand(() => FolderPickRequested?.Invoke());
@@ -495,19 +493,6 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
         }
     }
 
-    private bool _exclusiveOutputEnabled;
-    public bool ExclusiveOutputEnabled
-    {
-        get => _exclusiveOutputEnabled;
-        set
-        {
-            if (!Set(ref _exclusiveOutputEnabled, value)) return;
-            _preferences.ExclusiveOutputEnabled = value;
-            _preferences.Save();
-            _engine.ExclusiveMode = value;
-        }
-    }
-
     private bool _desktopLyricsEnabled;
     public bool DesktopLyricsEnabled
     {
@@ -793,7 +778,6 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
         to.Artwork = from.Artwork;
         to.EmbeddedLyrics = from.EmbeddedLyrics;
         to.ReplayGain = from.ReplayGain;
-        to.SampleRate = from.SampleRate;
         to.MetadataLoaded = true;
     }
 
@@ -1410,11 +1394,11 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
             : library.FirstOrDefault(t => TrackIdentity.AreSame(t.Path, path))
               ?? new Track(path);
 
-    /// <summary>组装引擎需要的播放条目：路径 + 归一化增益 + 采样率。</summary>
+    /// <summary>组装引擎需要的播放条目：路径 + 归一化增益。</summary>
     private PlayableItem ToPlayable(Track track)
     {
         var gain = ReplayGainEnabled ? track.ReplayGain?.LinearGain() ?? 1f : 1f;
-        return new PlayableItem(track.Path, gain, track.SampleRate);
+        return new PlayableItem(track.Path, gain);
     }
 
     private void RefreshLyrics(Track track)

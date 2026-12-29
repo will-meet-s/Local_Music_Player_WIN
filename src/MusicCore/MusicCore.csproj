@@ -15,7 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- 音频解码与输出（WASAPI 共享 / 独占） -->
+    <!-- 音频解码与输出（WASAPI 共享模式） -->
     <PackageReference Include="NAudio" Version="2.2.1" />
     <!-- 标签读取：ID3v2 / Vorbis Comment / MP4 atom 全支持，含歌词、封面、ReplayGain -->
     <PackageReference Include="TagLibSharp" Version="2.3.0" />

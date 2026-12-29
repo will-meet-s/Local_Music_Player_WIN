@@ -16,10 +16,10 @@ namespace MusicCore.Playback;
 public sealed class PlayerEngine : IDisposable
 {
     /// <summary>
-    /// 共享模式下的管线格式。48kHz 是 Windows 混音器最常见的工作采样率，
+    /// 管线格式。输出走 WASAPI 共享模式，48kHz 是 Windows 混音器最常见的工作采样率，
     /// 选它能让多数文件只经过一次重采样。
     /// </summary>
-    private const int SharedModeSampleRate = 48000;
+    private static readonly WaveFormat PipelineFormat = WaveFormat.CreateIeeeFloatWaveFormat(48000, 2);
 
     private readonly SynchronizationContext _context;
     private readonly System.Timers.Timer _progressTimer;
@@ -28,7 +28,6 @@ public sealed class PlayerEngine : IDisposable
     private GaplessSampleProvider? _pipeline;
     private VolumeSampleProvider? _volumeStage;
     private IWavePlayer? _output;
-    private WaveFormat? _pipelineFormat;
 
     private float _volume = 0.8f;
     private bool _hasPreloaded;
@@ -87,15 +86,6 @@ public sealed class PlayerEngine : IDisposable
 
     public string? CurrentPath => _pipeline?.CurrentItem?.Path;
 
-    /// <summary>
-    /// 独占模式：绕过系统混音器，用文件原生采样率直接驱动设备。
-    /// <para>
-    /// 代价是独占期间其他程序发不出声，且相邻曲目采样率不同时必须重建设备，
-    /// 那一次切歌不是无缝的。默认关闭。
-    /// </para>
-    /// </summary>
-    public bool ExclusiveMode { get; set; }
-
     public double Volume
     {
         get => _volume;
@@ -116,13 +106,10 @@ public sealed class PlayerEngine : IDisposable
     {
         lock (_gate)
         {
-            var format = DesiredFormat(item);
+            // 管线格式固定，设备建一次就一直复用
+            if (_output is null) RebuildOutput();
 
-            // 独占模式下换了采样率就得重建设备；共享模式格式固定，复用即可
-            if (_output is null || _pipelineFormat is null || !format.Equals(_pipelineFormat))
-                RebuildOutput(format);
-
-            var source = AudioSource.TryOpen(item, format, out var error);
+            var source = AudioSource.TryOpen(item, PipelineFormat, out var error);
             if (source is null)
             {
                 Post(() => Error?.Invoke($"无法播放该文件：{error}"));
@@ -235,37 +222,24 @@ public sealed class PlayerEngine : IDisposable
 
         lock (_gate)
         {
-            if (_pipeline is null || _pipelineFormat is null) return;
+            if (_pipeline is null) return;
 
-            // 独占模式下采样率不同的曲目没法接进同一条管线，放弃预加载，
-            // 等它真正播完时走 Load 重建设备
-            if (ExclusiveMode && next.SampleRate is { } rate && rate != _pipelineFormat.SampleRate)
-                return;
-
-            var source = AudioSource.TryOpen(next, _pipelineFormat, out _);
+            var source = AudioSource.TryOpen(next, PipelineFormat, out _);
             if (source is not null) _pipeline.SetNext(source);
         }
     }
 
-    private WaveFormat DesiredFormat(PlayableItem item)
-    {
-        var rate = ExclusiveMode && item.SampleRate is { } r and > 0 ? r : SharedModeSampleRate;
-        return WaveFormat.CreateIeeeFloatWaveFormat(rate, 2);
-    }
-
-    private void RebuildOutput(WaveFormat format)
+    private void RebuildOutput()
     {
         DisposeOutput();
 
-        var pipeline = new GaplessSampleProvider(format);
+        var pipeline = new GaplessSampleProvider(PipelineFormat);
         pipeline.Advanced += OnPipelineAdvanced;
         pipeline.Exhausted += OnPipelineExhausted;
 
         var volumeStage = new VolumeSampleProvider(pipeline) { Volume = _volume };
 
-        var output = OutputFactory(
-            ExclusiveMode ? AudioClientShareMode.Exclusive : AudioClientShareMode.Shared,
-            ExclusiveMode ? 50 : 120);
+        var output = OutputFactory(AudioClientShareMode.Shared, 120);
 
         try
         {
@@ -275,16 +249,6 @@ public sealed class PlayerEngine : IDisposable
         {
             output.Dispose();
             pipeline.Dispose();
-
-            if (ExclusiveMode)
-            {
-                // 设备不支持该独占格式是常见情况，静默退回共享模式而不是让播放彻底失败
-                ExclusiveMode = false;
-                Post(() => Error?.Invoke("输出设备不支持独占模式的该采样率，已退回共享模式"));
-                RebuildOutput(WaveFormat.CreateIeeeFloatWaveFormat(SharedModeSampleRate, 2));
-                return;
-            }
-
             Post(() => Error?.Invoke($"无法初始化音频输出：{e.Message}"));
             return;
         }
@@ -292,7 +256,6 @@ public sealed class PlayerEngine : IDisposable
         _pipeline = pipeline;
         _volumeStage = volumeStage;
         _output = output;
-        _pipelineFormat = format;
     }
 
     private void OnPipelineAdvanced(PlayableItem item)
@@ -353,7 +316,6 @@ public sealed class PlayerEngine : IDisposable
         _output = null;
         _pipeline = null;
         _volumeStage = null;
-        _pipelineFormat = null;
     }
 
     public void Dispose()
