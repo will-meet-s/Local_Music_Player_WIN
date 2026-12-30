@@ -141,12 +141,11 @@ internal sealed class ShareServer : IAsyncDisposable
             {
                 // 对方已经断开，没有可回的
             }
-            catch (IOException) when (context.RequestAborted.IsCancellationRequested)
-            {
-                // 关闭功能时电脑自己断开的请求。没有被断开时的 IOException（如磁盘错误）照常记录
-            }
             catch (Exception e) when (e is not OperationCanceledException)
             {
+                // 关闭功能时电脑自己断开的请求。没有被断开时的 IOException（如磁盘错误）照常记录
+                if (e is IOException && await IsAbortedAsync(context)) return;
+
                 report("请求处理出错", e);
                 if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status500InternalServerError;
             }
@@ -166,6 +165,22 @@ internal sealed class ShareServer : IAsyncDisposable
         }
 
         return app;
+    }
+
+    /// <summary>
+    /// 连接是不是已经断开。断开时 Kestrel 另开线程触发 RequestAborted，读写的异常可能先到，所以要等一下再判断。
+    /// </summary>
+    private static async Task<bool> IsAbortedAsync(HttpContext context)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(500), context.RequestAborted);
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return true;
+        }
     }
 
     private static byte[] ReadResource(string name)

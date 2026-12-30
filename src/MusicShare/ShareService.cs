@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using MusicShare.Auth;
+using MusicShare.Files;
 using MusicShare.Net;
 
 namespace MusicShare;
@@ -20,6 +21,9 @@ public sealed record ShareSnapshot(ShareState State, string? AccessCode,
 public sealed class ShareService : IAsyncDisposable
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(5);
+
+    // 第一个文件传完后等这么久，把这期间传完的一起通知；不重新计时，连续上传时曲库也能在 10 秒内更新
+    private static readonly TimeSpan UploadBatchDelay = TimeSpan.FromSeconds(2);
 
     // 换一次网络系统会连着通知好几次，等它稳定下来再读
     private static readonly TimeSpan AddressSettleDelay = TimeSpan.FromSeconds(1);
@@ -56,6 +60,9 @@ public sealed class ShareService : IAsyncDisposable
 
     /// <summary>在任意线程触发，界面自行切回 UI 线程。</summary>
     public event Action? Changed;
+
+    /// <summary>网页传来了新文件：（文件夹, 新文件完整路径）。在任意线程触发。</summary>
+    public event Action<string, IReadOnlyList<string>>? FilesUploaded;
 
     public async Task<ShareStartError> StartAsync(string folder)
     {
@@ -97,29 +104,49 @@ public sealed class ShareService : IAsyncDisposable
             return ShareStartError.CertificateFailed;
         }
 
+        // 上次没传完的临时文件（软件被强制结束时会留下）
+        var path = Normalize(folder);
+        await Task.Run(() => UploadStore.Cleanup(path)).ConfigureAwait(false);
+
         Session? session = null;
+        HashCache? hashes = null;
         try
         {
             var connections = new ConnectionGate(_environment.Time, message => Report(message));
             connections.Update(_environment.Addresses.GetAddresses());
 
             var code = AccessCode.Generate();
-            var shared = new SharedFolder(Normalize(folder));
-            var api = new ShareApi(code, _environment.Time, () => Describe(shared));
+            var shared = new SharedFolder(path);
+            var transfers = new TransferRegistry(_environment.Time);
+            hashes = new HashCache(_environment.DataDirectory);
+            var uploads = new UploadApi(_environment.Time, () => Describe(shared),
+                new UploadStore(hashes, _environment.FreeSpace, _environment.CreatePart), hashes, transfers,
+                // 能走到这里的请求都在访问码显示出来之后，那时 session 已经建好
+                (to, saved) => OnUploaded(session!, to, saved), CheckSoon);
+            var api = new ShareApi(code, _environment.Time, () => Describe(shared), uploads);
 
             var server = await ShareServer.StartAsync(_environment.FirstPort, _environment.Bind,
                 certificate, connections, api, Report).ConfigureAwait(false);
             if (server is null) return ShareStartError.PortUnavailable;
 
-            session = new Session(shared, code, server, connections, certificate);
+            session = new Session(shared, code, server, connections, certificate, transfers, hashes);
+            transfers.ActiveChanged += () => Update(s => _session == session
+                ? s with { ActiveTransfers = session.Transfers.ActiveCount }
+                : s);
         }
         finally
         {
-            if (session is null) certificate.Dispose();
+            if (session is null)
+            {
+                certificate.Dispose();
+                hashes?.Dispose();
+            }
         }
 
         session.CheckTimer = _environment.Time.CreateTimer(_ => Check(), null, CheckInterval, Timeout.InfiniteTimeSpan);
         session.AddressTimer = _environment.Time.CreateTimer(_ => ApplyAddressChange(), null,
+            Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        session.UploadTimer = _environment.Time.CreateTimer(_ => AnnounceUploads(session), null,
             Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         lock (_sync) _session = session;
         _environment.Addresses.Changed += OnAddressesChanged;
@@ -166,7 +193,15 @@ public sealed class ShareService : IAsyncDisposable
 
             var available = await FolderExistsAsync(next).ConfigureAwait(false);
             // 访问码和会话不变（设计 4.8）
-            lock (_sync) session.Folder = new SharedFolder(next);
+            SharedFolder old;
+            lock (_sync)
+            {
+                old = session.Folder;
+                session.Folder = new SharedFolder(next);
+            }
+            // 传到旧文件夹的上传中断，各自删掉临时文件
+            old.Replace();
+            await Task.Run(() => UploadStore.Cleanup(next)).ConfigureAwait(false);
             Update(s => s with { FolderAvailable = available });
             Report("切换文件夹");
         }
@@ -194,8 +229,46 @@ public sealed class ShareService : IAsyncDisposable
             var folder = _session?.Folder ?? initial;
             var name = Path.GetFileName(folder.Path);
             // 整个盘符作文件夹时没有文件名
-            return new FolderState(name.Length > 0 ? name : folder.Path, _snapshot.FolderAvailable, folder.Generation);
+            return new FolderState(name.Length > 0 ? name : folder.Path, _snapshot.FolderAvailable, folder.Generation,
+                folder.Path, folder.Replaced);
         }
+    }
+
+    private void OnUploaded(Session session, string folder, string path)
+    {
+        lock (_sync)
+        {
+            session.Uploaded.Add((folder, path));
+            if (session.Uploaded.Count == 1) session.UploadTimer?.Change(UploadBatchDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void AnnounceUploads(Session session)
+    {
+        (string Folder, string Path)[] uploaded;
+        lock (_sync)
+        {
+            uploaded = session.Uploaded.ToArray();
+            session.Uploaded.Clear();
+        }
+        foreach (var group in uploaded.GroupBy(u => u.Folder))
+        {
+            try
+            {
+                FilesUploaded?.Invoke(group.Key, group.Select(u => u.Path).ToArray());
+            }
+            catch (Exception e)
+            {
+                // 在定时器线程上，抛出去会让整个程序退出
+                Report("上传通知失败", e);
+            }
+        }
+    }
+
+    /// <summary>读写文件夹出错时马上核对，不等下一个 5 秒。</summary>
+    private void CheckSoon()
+    {
+        lock (_sync) _session?.CheckTimer?.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan);
     }
 
     private static IReadOnlyList<ShareAddress> Describe(IReadOnlyList<LanAddress> addresses, int port) =>
@@ -214,6 +287,9 @@ public sealed class ShareService : IAsyncDisposable
             _environment.Addresses.Changed -= OnAddressesChanged;
             session.CheckTimer?.Dispose();
             session.AddressTimer?.Dispose();
+            session.UploadTimer?.Dispose();
+            // 先让传输停下来删掉临时文件，再停服务
+            session.Transfers.AbortAll(null);
             try
             {
                 await session.Server.DisposeAsync().ConfigureAwait(false);
@@ -222,6 +298,11 @@ public sealed class ShareService : IAsyncDisposable
             {
                 Report("停止服务出错", e);
             }
+            var folder = session.Folder.Path;
+            await Task.Run(() => UploadStore.Cleanup(folder)).ConfigureAwait(false);
+            // 还没来得及通知的，已经存进文件夹了，关闭时也要让曲库知道
+            AnnounceUploads(session);
+            session.Hashes.Dispose();
             session.Certificate.Dispose();
         }
         Update(_ => OffSnapshot);
@@ -331,7 +412,17 @@ public sealed class ShareService : IAsyncDisposable
     /// <summary>正在共享的文件夹。换文件夹就换一个实例和新的 <see cref="Generation"/>。</summary>
     private sealed class SharedFolder
     {
-        public SharedFolder(string path) => Path = path;
+        private readonly CancellationTokenSource _replaced = new();
+
+        public SharedFolder(string path)
+        {
+            Path = path;
+            Replaced = _replaced.Token;
+        }
+
+        public CancellationToken Replaced { get; }
+
+        public void Replace() => _replaced.Cancel();
 
         public string Path { get; }
         public string Generation { get; } = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
@@ -341,8 +432,10 @@ public sealed class ShareService : IAsyncDisposable
     private sealed class Session
     {
         public Session(SharedFolder folder, AccessCode code, ShareServer server, ConnectionGate connections,
-            X509Certificate2 certificate)
+            X509Certificate2 certificate, TransferRegistry transfers, HashCache hashes)
         {
+            Transfers = transfers;
+            Hashes = hashes;
             Folder = folder;
             Code = code;
             Server = server;
@@ -358,5 +451,9 @@ public sealed class ShareService : IAsyncDisposable
         public ITimer? CheckTimer { get; set; }
         public ITimer? AddressTimer { get; set; }
         public bool AddressPending { get; set; }
+        public TransferRegistry Transfers { get; }
+        public HashCache Hashes { get; }
+        public ITimer? UploadTimer { get; set; }
+        public List<(string Folder, string Path)> Uploaded { get; } = new();
     }
 }

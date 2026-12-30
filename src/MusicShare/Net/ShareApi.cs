@@ -7,12 +7,18 @@ using MusicShare.Auth;
 
 namespace MusicShare.Net;
 
-/// <summary>网页能看到的当前文件夹。<paramref name="Generation"/> 每换一次文件夹就变。</summary>
-internal sealed record FolderState(string Name, bool Available, string Generation);
+/// <summary>当前文件夹。<paramref name="Generation"/> 每换一次文件夹就变。</summary>
+/// <param name="Path">完整路径，只在电脑端用。</param>
+/// <param name="Replaced">换了别的文件夹时触发。</param>
+internal sealed record FolderState(string Name, bool Available, string Generation, string Path,
+    CancellationToken Replaced);
 
 /// <summary>HTTP 接口和它们的通用规则（MPC-750 设计 2.3、5.1）。一次开启用一个实例。</summary>
 internal sealed class ShareApi
 {
+    /// <summary>通过检查的请求在 <c>HttpContext.Items</c> 里带着会话标识。</summary>
+    public const string SessionKey = "wmp-session";
+
     private const string SessionCookie = "__Host-wmp";
     private static readonly TimeSpan CookieLifetime = TimeSpan.FromDays(30);
 
@@ -25,9 +31,11 @@ internal sealed class ShareApi
     private readonly SessionStore _sessions = new();
     private readonly LoginLimiter _limiter;
     private readonly Func<FolderState> _folder;
+    private readonly UploadApi _uploads;
 
-    public ShareApi(AccessCode code, TimeProvider time, Func<FolderState> folder)
+    public ShareApi(AccessCode code, TimeProvider time, Func<FolderState> folder, UploadApi uploads)
     {
+        _uploads = uploads;
         _code = code;
         _time = time;
         _limiter = new LoginLimiter(time);
@@ -52,10 +60,15 @@ internal sealed class ShareApi
             return false;
         }
 
-        if (request.Path.StartsWithSegments("/api") && !IsPublic(request) && !IsAuthenticated(context))
+        if (request.Path.StartsWithSegments("/api") && !IsPublic(request))
         {
-            await WriteErrorAsync(context, StatusCodes.Status401Unauthorized, "not_authenticated");
-            return false;
+            var session = _sessions.IdOf(request.Cookies[SessionCookie]);
+            if (session is null)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status401Unauthorized, "not_authenticated");
+                return false;
+            }
+            context.Items[SessionKey] = session;
         }
 
         return true;
@@ -65,12 +78,13 @@ internal sealed class ShareApi
     {
         app.MapGet("/api/state", (RequestDelegate)StateAsync);
         app.MapPost("/api/login", (RequestDelegate)LoginAsync);
+        _uploads.Map(app);
     }
 
     public static Task WriteErrorAsync(HttpContext context, int status, string error) =>
         WriteJsonAsync(context, status, new { error });
 
-    private static Task WriteJsonAsync(HttpContext context, int status, object value)
+    public static Task WriteJsonAsync(HttpContext context, int status, object value)
     {
         context.Response.StatusCode = status;
         context.Response.ContentType = "application/json";

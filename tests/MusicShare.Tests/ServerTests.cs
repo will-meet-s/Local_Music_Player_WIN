@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Security;
+using System.Security.Authentication;
 using System.Net.Sockets;
 using System.Text;
 using Microsoft.AspNetCore.Connections;
@@ -54,6 +55,19 @@ public abstract class ServerFixture : IAsyncLifetime
     }
 
     internal static Uri Url(ShareService service) => new(Assert.Single(service.Snapshot.Addresses).Url);
+
+    internal static Task WaitUntil(Func<bool> condition) => WaitUntil(() => Task.FromResult(condition()));
+
+    /// <summary>条件里要发请求时用这个，不能在测试线程上阻塞等结果。</summary>
+    internal static async Task WaitUntil(Func<Task<bool>> condition)
+    {
+        for (var i = 0; i < 500; i++)
+        {
+            if (await condition()) return;
+            await Task.Delay(10);
+        }
+        Assert.Fail("5 秒内条件没有成立");
+    }
 }
 
 public sealed class ServerTests : ServerFixture
@@ -196,15 +210,17 @@ public sealed class ServerTests : ServerFixture
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         socket.Bind(new IPEndPoint(IPAddress.Parse("127.0.0.9"), 0));
         await socket.ConnectAsync(IPAddress.Loopback, _firstPort);
-        await using var tls = new SslStream(new NetworkStream(socket), false, (_, _, _, _) => true);
+        // 回调只能在一处设置，设两处时客户端还没握手就抛异常，测试会白白通过
+        await using var tls = new SslStream(new NetworkStream(socket));
         var certificateSeen = false;
-        await Assert.ThrowsAnyAsync<Exception>(() => tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+        var failure = await Assert.ThrowsAnyAsync<Exception>(() => tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
         {
             TargetHost = "127.0.0.1",
             RemoteCertificateValidationCallback = (_, _, _, _) => certificateSeen = true
         }));
+        Assert.True(failure is IOException or AuthenticationException, failure.ToString());
         Assert.False(certificateSeen);
-        lock (_log) Assert.Contains("拒绝来源 127.0.0.9", _log);
+        await WaitUntil(() => { lock (_log) return _log.Contains("拒绝来源 127.0.0.9"); });
     }
 
     [Fact]

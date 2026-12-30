@@ -26,11 +26,15 @@ internal sealed class SessionStore
         return token;
     }
 
-    public bool IsValid(string? token)
+    public bool IsValid(string? token) => IdOf(token) is not null;
+
+    /// <summary>会话的标识（令牌的哈希），用来区分传输是谁建的。</summary>
+    /// <returns>令牌无效时为 null。</returns>
+    public string? IdOf(string? token)
     {
-        if (token is not { Length: 64 }) return false;
+        if (token is not { Length: 64 }) return null;
         var hash = Hash(token);
-        lock (_sync) return _hashes.Contains(hash);
+        lock (_sync) return _hashes.Contains(hash) ? hash : null;
     }
 
     private static string Hash(string token) =>
