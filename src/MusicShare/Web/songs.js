@@ -22,6 +22,9 @@ export function createSongs({ list, message, local, own, onUnauthorized, onReloa
   // 记住的文件夹，还要用户点一下授权
   let remembered = null;
   let comparing = null;
+  // 列表正在取、上次没取到
+  let loading = false;
+  let loadFailed = false;
   // 自带下载的浏览器：勾选的歌
   const selected = new Set();
   let checking = false;
@@ -105,6 +108,11 @@ export function createSongs({ list, message, local, own, onUnauthorized, onReloa
     if (!checking) own.selectAll.textContent = '全选';
     own.downloadSelected.disabled = !selected.size;
     own.downloadSelected.textContent = selected.size ? `下载所选（${selected.size} 首）` : '下载所选';
+    own.retryAll.hidden = !failedSongs().length;
+  }
+
+  function failedSongs() {
+    return songs.filter((song) => downloads.items.get(song.id)?.state === 'failed');
   }
 
   function createSong({ id, name, size, folder: subfolder }) {
@@ -156,6 +164,8 @@ export function createSongs({ list, message, local, own, onUnauthorized, onReloa
     songs = [];
     selected.clear();
     checking = false;
+    loading = false;
+    loadFailed = false;
     list.replaceChildren();
     showMessage('');
     showProgress('');
@@ -165,9 +175,14 @@ export function createSongs({ list, message, local, own, onUnauthorized, onReloa
   async function load() {
     clear();
     const current = loads;
+    loading = true;
     const reply = await getSongs();
     if (current !== loads) return;
-    if (reply.error) return fail(reply);
+    loading = false;
+    if (reply.error) {
+      loadFailed = true;
+      return fail(reply);
+    }
     generation = reply.generation;
     songs = reply.songs.map(createSong);
     list.replaceChildren(...songs.map((song) => song.row));
@@ -299,6 +314,7 @@ export function createSongs({ list, message, local, own, onUnauthorized, onReloa
       downloads.start(wanted);
       renderToolbar();
     });
+    own.retryAll.addEventListener('click', () => downloads.start(failedSongs()));
     renderToolbar();
   }
   if (direct) {
@@ -314,6 +330,12 @@ export function createSongs({ list, message, local, own, onUnauthorized, onReloa
     clear,
     get generation() {
       return generation;
+    },
+    get loading() {
+      return loading;
+    },
+    get failed() {
+      return loadFailed;
     },
   };
 }

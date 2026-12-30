@@ -292,3 +292,18 @@ test('全选默认不选下载过的和正在下载的', () => {
   const items = new Map([['c', { state: 'sending' }], ['d', { state: 'failed' }]]);
   assert.deepEqual(selectAll(songs, new Set(['b']), items), ['a', 'd']);
 });
+
+// 设计 2.4 的每个错误码都有中文原因和下一步，不把代码显示给用户（TC-750-106）
+test('每个错误码都有自己的提示', () => {
+  const codes = [
+    'bad_code_format', 'wrong_code', 'locked', 'not_authenticated', 'unsupported_type', 'too_large', 'empty_file',
+    'bad_name', 'disk_full', 'folder_unavailable', 'folder_readonly', 'folder_switched', 'file_missing', 'network',
+    'not_confirmed', 'interrupted',
+  ];
+  for (const error of codes) {
+    const text = errorText({ error, remaining: 2, retryAfterSeconds: 300 });
+    assert.notEqual(text, errorText({ error: 'bad_request' }), error);
+    assert.doesNotMatch(text, /[a-z]+_[a-z]+|undefined|NaN/, error);
+    assert.match(text, /[\u4e00-\u9fff]/, error);
+  }
+});

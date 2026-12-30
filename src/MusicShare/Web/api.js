@@ -79,7 +79,7 @@ export function getSongHashes(ids, signal) {
 }
 
 export function getState() {
-  return request('/api/state', { cache: 'no-store' });
+  return requestWithin(5000, '/api/state', { cache: 'no-store' });
 }
 
 // 不要给 fetch 设 mode：页面是 no-referrer，非默认的 mode 会让浏览器把 Origin 发成 null，被电脑端拒绝

@@ -95,18 +95,36 @@ export function sendOutcome(reply) {
   return { state: 'done' };
 }
 
+// 连续这么久连不上就不再等；中间收到一次回应就重新计时（设计 v1.3.8）。asked 是这次请求发出的时间
+export function unreachable(limit) {
+  let since = null;
+  return (reply, asked) => {
+    if (reply.error !== 'network') {
+      since = null;
+      return false;
+    }
+    since ??= asked;
+    return Date.now() - since >= limit;
+  };
+}
+
 // 上传请求没有给出结果时，按传输编号问出结局（设计 4.11、v1.3.7）。query 和 cancel 返回电脑端的回应
-export async function lookUpOutcome({ allSent, query, cancel, confirming, wait, stopped }) {
-  let outcome = outcomeOf(await query());
+export async function lookUpOutcome({ allSent, query, cancel, confirming, wait, stopped, giveUp = () => false }) {
+  let asked = Date.now();
+  let reply = await query();
+  let outcome = outcomeOf(reply);
   if (!allSent) {
     // 电脑还不知道连接断了：取消掉，别让它占着名额
     if (outcome?.state === 'active') outcome = (await cancel()).state === 'done' ? { state: 'done' } : null;
   } else if ((!outcome || outcome.state === 'active') && !stopped()) {
-    // 内容已经发完，电脑可能正在查重、马上就存下：不能取消，查到有结果为止。连不上也不算结果
+    // 内容已经发完，电脑可能正在查重、马上就存下：不能取消，查到有结果为止。
+    // 一直连不上时先放下，让后面的文件继续
     confirming();
-    while (!stopped()) {
+    while (!stopped() && !giveUp(reply, asked)) {
       await wait();
-      outcome = outcomeOf(await query());
+      asked = Date.now();
+      reply = await query();
+      outcome = outcomeOf(reply);
       if (outcome && outcome.state !== 'active') break;
     }
   }
