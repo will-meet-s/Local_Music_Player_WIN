@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isAccessCode, errorText, toReply } from '../../src/MusicShare/Web/core.js';
+import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf } from '../../src/MusicShare/Web/core.js';
 
 test('访问码必须是 6 位半角数字', () => {
   assert.equal(isAccessCode('482913'), true);
@@ -41,4 +41,57 @@ test('有回应但内容不是预期的 JSON 时不当成传输中断', () => {
   assert.deepEqual(toReply(500, null), { error: 'unknown' });
   assert.deepEqual(toReply(200, null), { error: 'unknown' });
   assert.equal(errorText(toReply(500, null)), '操作没有成功，请刷新网页后重试');
+});
+
+test('选中时就能判断的跳过原因', () => {
+  for (const ext of ['mp3', 'm4a', 'aac', 'flac', 'wav', 'wma', 'aiff', 'aif', 'alac']) {
+    assert.equal(skipReason(`歌.${ext}`, 1), null);
+  }
+  assert.equal(skipReason('大写.MP3', 1), null);
+  assert.equal(skipReason('混合.FlAc', 1), null);
+  for (const name of ['歌词.lrc', '视频.mp4', 'fmt.ogg', 'a.mp3.exe', 'mp3', 'a.']) {
+    assert.equal(skipReason(name, 1), 'unsupported_type', name);
+  }
+  assert.equal(skipReason('空.mp3', 0), 'empty_file');
+  assert.equal(skipReason('a.wav', 2147483648), null);
+  assert.equal(skipReason('a.wav', 2147483649), 'too_large');
+});
+
+test('上传项的状态文字', () => {
+  assert.equal(uploadText({ state: 'waiting' }), '等待');
+  assert.equal(uploadText({ state: 'comparing' }), '比对中');
+  assert.equal(uploadText({ state: 'sending', sent: 50, size: 200 }), '传输中 25%');
+  assert.equal(uploadText({ state: 'confirming' }), '正在确认结果');
+  assert.equal(uploadText({ state: 'done' }), '已上传完成');
+  assert.equal(uploadText({ state: 'skipped', error: 'too_large' }), '已跳过：文件超过 2 GB');
+  assert.equal(uploadText({ state: 'failed', error: 'disk_full' }),
+    '失败：电脑磁盘空间不足（电脑需要保留 200 MB），请清理后重试');
+  assert.equal(uploadText({ state: 'failed', error: 'folder_switched' }),
+    '失败：电脑上已更换音乐文件夹，请刷新网页');
+});
+
+test('只有还没完成的能取消，不能成功的算跳过', () => {
+  assert.deepEqual(['waiting', 'comparing', 'sending', 'confirming', 'done', 'failed', 'skipped'].filter(canCancel),
+    ['waiting', 'comparing', 'sending']);
+  for (const error of ['unsupported_type', 'too_large', 'empty_file', 'bad_name']) {
+    assert.equal(stateForError(error), 'skipped');
+  }
+  for (const error of ['disk_full', 'folder_readonly', 'folder_unavailable', 'network']) {
+    assert.equal(stateForError(error), 'failed');
+  }
+});
+
+test('按电脑端记录的传输结果决定结局', () => {
+  assert.equal(outcomeOf({ error: 'network' }), null);
+  assert.deepEqual(outcomeOf({ state: 'done' }), { state: 'done' });
+  assert.deepEqual(outcomeOf({ state: 'active' }), { state: 'active' });
+  assert.deepEqual(outcomeOf({ state: 'cancelled' }), { state: 'removed' });
+  assert.deepEqual(outcomeOf({ state: 'failed', error: 'folder_switched' }),
+    { state: 'failed', error: 'folder_switched' });
+  assert.deepEqual(outcomeOf({ state: 'failed' }), { state: 'failed', error: 'network' });
+  assert.deepEqual(outcomeOf({ error: 'unknown_transfer' }), { state: 'failed', error: 'network' });
+  assert.equal(formatSize(512), '512 B');
+  assert.equal(formatSize(2048), '2 KB');
+  assert.equal(formatSize(5 * 1024 * 1024), '5.0 MB');
+  assert.equal(formatSize(2147483648), '2.00 GB');
 });

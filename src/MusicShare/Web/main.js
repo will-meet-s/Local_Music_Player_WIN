@@ -1,5 +1,6 @@
 import { getState, login } from './api.js';
 import { errorText, isAccessCode } from './core.js';
+import { createUploads } from './upload.js';
 
 const loginSection = document.getElementById('login');
 const connectedSection = document.getElementById('connected');
@@ -8,6 +9,12 @@ const input = document.getElementById('code');
 const button = document.getElementById('login-button');
 const message = document.getElementById('message');
 const folderName = document.getElementById('folder-name');
+const picker = document.getElementById('upload-files');
+const uploads = createUploads({
+  list: document.getElementById('uploads'),
+  hint: document.getElementById('transfer-hint'),
+  onUnauthorized: () => refresh(),
+});
 
 // 文字一律用 textContent 写入（设计 5.5）
 function showMessage(text) {
@@ -26,7 +33,12 @@ async function refresh() {
   }
   loginSection.hidden = state.authenticated;
   connectedSection.hidden = !state.authenticated;
-  if (state.authenticated) folderName.textContent = state.folderName;
+  if (state.authenticated) {
+    folderName.textContent = state.folderName;
+    // 文件夹不可用时不能上传
+    picker.disabled = !state.folderAvailable;
+    showMessage(state.folderAvailable ? '' : errorText({ error: 'folder_unavailable' }));
+  }
   return state.authenticated;
 }
 
@@ -51,6 +63,12 @@ form.addEventListener('submit', async (event) => {
   input.value = '';
   // 访问码对了却仍是未登录：浏览器没有存下 Cookie。不能只回到空的登录框
   if (!(await refresh()) && message.hidden) showMessage(errorText({ error: 'unknown' }));
+});
+
+picker.addEventListener('change', () => {
+  uploads.add(picker.files);
+  // 清掉选择，同一个文件可以再选一次
+  picker.value = '';
 });
 
 refresh();

@@ -11,6 +11,28 @@ async function request(path, options) {
   return toReply(response.status, await response.json().catch(() => null));
 }
 
+export function checkUpload(name, size, sha256, signal) {
+  return request('/api/uploads/check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WMP': '1' },
+    body: JSON.stringify({ name, size, sha256 }),
+    // 电脑可能要现算 2 GB 文件的哈希（设计 4.9）
+    signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
+  });
+}
+
+export function getTransfer(id) {
+  return request(`/api/transfers/${id}`, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+}
+
+export function cancelTransfer(id) {
+  return request(`/api/transfers/${id}/cancel`, {
+    method: 'POST',
+    headers: { 'X-WMP': '1' },
+    signal: AbortSignal.timeout(5000),
+  });
+}
+
 export function getState() {
   return request('/api/state', { cache: 'no-store' });
 }

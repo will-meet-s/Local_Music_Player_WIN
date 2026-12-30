@@ -5,6 +5,14 @@ export const errorMessages = {
   locked: (reply) => `输错次数太多，请 ${Math.ceil(reply.retryAfterSeconds / 60)} 分钟后再试`,
   not_authenticated: () => '需要重新输入访问码，请看电脑上软件显示的访问码',
   network: () => '传输中断，请检查网络，并确认电脑上的「网页传歌」已开启，再重试',
+  unsupported_type: () => '已跳过：不支持这种格式。支持 mp3、m4a、aac、flac、wav、wma、aiff、aif、alac',
+  too_large: () => '已跳过：文件超过 2 GB',
+  empty_file: () => '已跳过：文件是空的（0 字节）',
+  bad_name: () => '已跳过：文件名无法使用，请改名后重新选择',
+  disk_full: () => '电脑磁盘空间不足（电脑需要保留 200 MB），请清理后重试',
+  folder_unavailable: () => '音乐文件夹不可用，请在电脑上重新接好硬盘或另选文件夹，再重试',
+  folder_readonly: () => '电脑上的音乐文件夹不允许写入，请在电脑上换一个文件夹',
+  folder_switched: () => '电脑上已更换音乐文件夹，请刷新网页',
 };
 
 export const fallbackMessage = '操作没有成功，请刷新网页后重试';

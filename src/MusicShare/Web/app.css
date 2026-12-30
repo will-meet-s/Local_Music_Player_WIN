@@ -51,3 +51,60 @@ button:disabled {
 #message {
   color: #a4262c;
 }
+
+h2 {
+  font-size: 1.1rem;
+}
+
+.pick {
+  display: block;
+}
+
+.pick input {
+  padding: 0.5rem 0;
+  border: 0;
+  font-size: 1rem;
+  letter-spacing: normal;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid #dcdce2;
+}
+
+li .name {
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+}
+
+li .size {
+  color: #5f5f68;
+}
+
+li .status {
+  flex: 1;
+}
+
+li progress {
+  flex: 1 1 100%;
+}
+
+li button {
+  width: auto;
+  margin: 0;
+  padding: 0 1rem;
+}
+
+li[data-state='failed'] .status {
+  color: #a4262c;
+}

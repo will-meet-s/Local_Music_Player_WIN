@@ -29,7 +29,11 @@ internal sealed class ShareServer : IAsyncDisposable
         ("/main.js", "web/main.js", "text/javascript; charset=utf-8"),
         ("/api.js", "web/api.js", "text/javascript; charset=utf-8"),
         ("/core.js", "web/core.js", "text/javascript; charset=utf-8"),
-        ("/messages.js", "web/messages.js", "text/javascript; charset=utf-8")
+        ("/messages.js", "web/messages.js", "text/javascript; charset=utf-8"),
+        ("/upload.js", "web/upload.js", "text/javascript; charset=utf-8"),
+        ("/wakelock.js", "web/wakelock.js", "text/javascript; charset=utf-8"),
+        ("/hash-worker.js", "web/hash-worker.js", "text/javascript; charset=utf-8"),
+        ("/sha256.umd.min.js", "web/sha256.umd.min.js", "text/javascript; charset=utf-8")
     };
 
     private readonly WebApplication _app;

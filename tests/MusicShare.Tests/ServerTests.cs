@@ -165,6 +165,10 @@ public sealed class ServerTests : ServerFixture
     [InlineData("api.js")]
     [InlineData("core.js")]
     [InlineData("messages.js")]
+    [InlineData("upload.js")]
+    [InlineData("wakelock.js")]
+    [InlineData("hash-worker.js")]
+    [InlineData("sha256.umd.min.js")]
     public async Task Scripts_AreServedAsJavaScript(string name)
     {
         var service = await Started();
