@@ -43,6 +43,9 @@ public sealed partial class SharePanel : UserControl
         ProblemText.Text = problem ?? "";
         ProblemText.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
 
+        CodeText.Text = snapshot.AccessCode is { } code ? ShareTexts.AccessCodeLine(code) : "";
+        CodeText.Visibility = snapshot.AccessCode is null ? Visibility.Collapsed : Visibility.Visible;
+
         var showAccess = snapshot.State == ShareState.On && snapshot.Addresses.Count > 0;
         AddressText.Text = string.Join('\n', snapshot.Addresses.Select(ShareTexts.AddressLine));
         AccessSection.Visibility = showAccess ? Visibility.Visible : Visibility.Collapsed;

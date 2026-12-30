@@ -16,6 +16,8 @@ jobs:
       - run: dotnet build WinMusicPlayer.sln -c Release -p:Platform=x64 --no-restore
       - run: dotnet test tests/MusicCore.Tests -c Release --no-build --logger "trx;LogFileName=musiccore.trx" --results-directory TestResults
       - run: dotnet test tests/MusicShare.Tests -c Release --no-build --logger "trx;LogFileName=musicshare.trx" --results-directory TestResults
+      - name: 网页脚本测试
+        run: node --test tests/web/core.test.js
       - name: 失败用例写成 annotations（公开可读）
         if: failure()
         shell: pwsh

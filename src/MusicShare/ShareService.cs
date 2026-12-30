@@ -1,4 +1,6 @@
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using MusicShare.Auth;
 using MusicShare.Net;
 
 namespace MusicShare;
@@ -101,11 +103,15 @@ public sealed class ShareService : IAsyncDisposable
             var connections = new ConnectionGate(_environment.Time, message => Report(message));
             connections.Update(_environment.Addresses.GetAddresses());
 
+            var code = AccessCode.Generate();
+            var shared = new SharedFolder(Normalize(folder));
+            var api = new ShareApi(code, _environment.Time, () => Describe(shared));
+
             var server = await ShareServer.StartAsync(_environment.FirstPort, _environment.Bind,
-                certificate, connections, Report).ConfigureAwait(false);
+                certificate, connections, api, Report).ConfigureAwait(false);
             if (server is null) return ShareStartError.PortUnavailable;
 
-            session = new Session(Normalize(folder), server, connections, certificate);
+            session = new Session(shared, code, server, connections, certificate);
         }
         finally
         {
@@ -121,6 +127,7 @@ public sealed class ShareService : IAsyncDisposable
         Update(_ => OffSnapshot with
         {
             State = ShareState.On,
+            AccessCode = session.Code.Value,
             FolderAvailable = true,
             Addresses = Describe(session.Connections.Shown, session.Server.Port)
         });
@@ -155,10 +162,11 @@ public sealed class ShareService : IAsyncDisposable
 
             var next = Normalize(folder);
             // Windows 路径不区分大小写；重选同一个文件夹不能打断传输（设计 4.8）
-            if (string.Equals(next, session.Folder, StringComparison.OrdinalIgnoreCase)) return;
+            if (string.Equals(next, session.Folder.Path, StringComparison.OrdinalIgnoreCase)) return;
 
             var available = await FolderExistsAsync(next).ConfigureAwait(false);
-            lock (_sync) session.Folder = next;
+            // 访问码和会话不变（设计 4.8）
+            lock (_sync) session.Folder = new SharedFolder(next);
             Update(s => s with { FolderAvailable = available });
             Report("切换文件夹");
         }
@@ -176,6 +184,19 @@ public sealed class ShareService : IAsyncDisposable
 
     private static string Normalize(string folder) =>
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+
+    /// <summary>网页接口读当前文件夹。</summary>
+    private FolderState Describe(SharedFolder initial)
+    {
+        lock (_sync)
+        {
+            // 开启过程中会话还没有挂上，这时访问码也还没有显示出来
+            var folder = _session?.Folder ?? initial;
+            var name = Path.GetFileName(folder.Path);
+            // 整个盘符作文件夹时没有文件名
+            return new FolderState(name.Length > 0 ? name : folder.Path, _snapshot.FolderAvailable, folder.Generation);
+        }
+    }
 
     private static IReadOnlyList<ShareAddress> Describe(IReadOnlyList<LanAddress> addresses, int port) =>
         addresses.Select(a => new ShareAddress(a.NetworkName, $"https://{a.Address}:{port}/")).ToArray();
@@ -216,14 +237,14 @@ public sealed class ShareService : IAsyncDisposable
         lock (_sync)
         {
             session = _session;
-            folder = session?.Folder ?? "";
+            folder = session?.Folder.Path ?? "";
         }
         if (session is null) return;
 
         // 文件夹不可用时功能保持开启，恢复后不用重新开启（FR-013、设计 4.8）
         var available = Directory.Exists(folder);
         // 检查期间可能已经关闭或换了文件夹，这时结果作废
-        Update(s => _session == session && session.Folder == folder ? s with { FolderAvailable = available } : s);
+        Update(s => _session == session && session.Folder.Path == folder ? s with { FolderAvailable = available } : s);
 
         // 一次性定时器，做完再排下一次，慢盘上不会叠在一起
         lock (_sync)
@@ -307,18 +328,30 @@ public sealed class ShareService : IAsyncDisposable
 
     private void Report(string message, Exception? error = null) => Diagnostic?.Invoke(message, error);
 
-    /// <summary>一次开启期间持有的资源。</summary>
+    /// <summary>正在共享的文件夹。换文件夹就换一个实例和新的 <see cref="Generation"/>。</summary>
+    private sealed class SharedFolder
+    {
+        public SharedFolder(string path) => Path = path;
+
+        public string Path { get; }
+        public string Generation { get; } = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
+    }
+
+    /// <summary>一次开启期间持有的资源。访问码和会话随它一起丢掉。</summary>
     private sealed class Session
     {
-        public Session(string folder, ShareServer server, ConnectionGate connections, X509Certificate2 certificate)
+        public Session(SharedFolder folder, AccessCode code, ShareServer server, ConnectionGate connections,
+            X509Certificate2 certificate)
         {
             Folder = folder;
+            Code = code;
             Server = server;
             Connections = connections;
             Certificate = certificate;
         }
 
-        public string Folder { get; set; }
+        public SharedFolder Folder { get; set; }
+        public AccessCode Code { get; }
         public ShareServer Server { get; }
         public ConnectionGate Connections { get; }
         public X509Certificate2 Certificate { get; }

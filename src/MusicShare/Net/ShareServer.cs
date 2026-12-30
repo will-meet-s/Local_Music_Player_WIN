@@ -25,7 +25,11 @@ internal sealed class ShareServer : IAsyncDisposable
     private static readonly (string Path, string Resource, string ContentType)[] Assets =
     {
         ("/", "web/index.html", "text/html; charset=utf-8"),
-        ("/app.css", "web/app.css", "text/css; charset=utf-8")
+        ("/app.css", "web/app.css", "text/css; charset=utf-8"),
+        ("/main.js", "web/main.js", "text/javascript; charset=utf-8"),
+        ("/api.js", "web/api.js", "text/javascript; charset=utf-8"),
+        ("/core.js", "web/core.js", "text/javascript; charset=utf-8"),
+        ("/messages.js", "web/messages.js", "text/javascript; charset=utf-8")
     };
 
     private readonly WebApplication _app;
@@ -43,12 +47,12 @@ internal sealed class ShareServer : IAsyncDisposable
     /// </summary>
     /// <returns>没有任何端口可用时为 null。</returns>
     public static async Task<ShareServer?> StartAsync(int firstPort, Func<WebApplication, int, Task> bind,
-        X509Certificate2 certificate, ConnectionGate gate, Action<string, Exception?> report)
+        X509Certificate2 certificate, ConnectionGate gate, ShareApi api, Action<string, Exception?> report)
     {
         foreach (var port in Enumerable.Range(firstPort, PortsToTry).Append(0))
         {
             // 启动失败的实例不能再用，每次重新建
-            var app = Build(port, certificate, gate, report);
+            var app = Build(port, certificate, gate, api, report);
             try
             {
                 await bind(app, port).ConfigureAwait(false);
@@ -83,7 +87,7 @@ internal sealed class ShareServer : IAsyncDisposable
         new Uri(app.Urls.First().Replace("0.0.0.0", "127.0.0.1")).Port;
 
     private static WebApplication Build(int port, X509Certificate2 certificate, ConnectionGate gate,
-        Action<string, Exception?> report)
+        ShareApi api, Action<string, Exception?> report)
     {
         // 空的构建器：不读环境变量和配置文件，不往任何地方写日志（日志里可能带文件名）
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
@@ -118,15 +122,24 @@ internal sealed class ShareServer : IAsyncDisposable
 
             if (!gate.IsShownHost(context.Request.Host.Value ?? "", context.Connection.LocalPort))
             {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                context.Response.ContentType = "application/json";
-                await context.Response.WriteAsync("{\"error\":\"bad_origin\"}");
+                await ShareApi.WriteErrorAsync(context, StatusCodes.Status403Forbidden, "bad_origin");
                 return;
             }
 
+            // 客户端自己造成的错误不写日志：登录接口是公开的，否则不用访问码就能一直往日志里写
             try
             {
-                await next(context);
+                if (await api.AuthorizeAsync(context)) await next(context);
+            }
+            catch (Microsoft.AspNetCore.Http.BadHttpRequestException e)
+            {
+                // 状态码由 Kestrel 给出，如请求体超过上限是 413
+                if (!context.Response.HasStarted)
+                    await ShareApi.WriteErrorAsync(context, e.StatusCode, "bad_request");
+            }
+            catch (Exception e) when (e is ConnectionResetException or ConnectionAbortedException)
+            {
+                // 对方已经断开，没有可回的
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -134,6 +147,7 @@ internal sealed class ShareServer : IAsyncDisposable
                 if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status500InternalServerError;
             }
         });
+        api.Map(app);
 
         foreach (var (path, resource, contentType) in Assets)
         {

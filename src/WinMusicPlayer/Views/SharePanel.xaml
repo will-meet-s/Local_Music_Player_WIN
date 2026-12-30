@@ -12,6 +12,9 @@
                    Foreground="{StaticResource SecondaryTextBrush}" />
         <Button x:Name="ShareToggle" Click="OnToggleClick" />
 
+        <TextBlock x:Name="CodeText" FontSize="20" FontWeight="SemiBold" Visibility="Collapsed"
+                   IsTextSelectionEnabled="True" />
+
         <!-- 有可用的局域网地址时才显示 -->
         <StackPanel x:Name="AccessSection" Spacing="8" Visibility="Collapsed">
             <Border Height="1" Background="{StaticResource SeparatorBrush}" />

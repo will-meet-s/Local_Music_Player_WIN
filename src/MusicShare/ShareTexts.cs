@@ -13,6 +13,8 @@ public static class ShareTexts
         "电脑：点『高级』，再点『继续前往』。iPhone：点『显示详细信息』，再点『访问此网站』。";
     public const string FirewallNote = "其他设备打不开时，请在 Windows 防火墙中允许本软件";
 
+    public static string AccessCodeLine(string code) => $"访问码：{code}";
+
     public static string AddressLine(ShareAddress address) => $"{address.NetworkName}：{address.Url}";
 
     public static string ButtonLabel(ShareState state) => $"{Title} · {(state == ShareState.On ? "开" : "关")}";

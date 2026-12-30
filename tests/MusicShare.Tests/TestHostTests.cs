@@ -47,7 +47,8 @@ public sealed class TestHostTests : IDisposable
         Assert.Equal(0, exitCode);
         Assert.Equal(Environment.ProcessId, lines[0].GetProperty("pid").GetInt32());
         Assert.Matches(@"^https://127\.0\.0\.1:\d+/$", Text(lines[0], "url"));
-        Assert.Equal(JsonValueKind.Null, lines[0].GetProperty("code").ValueKind);
+        Assert.Matches("^[0-9]{6}$", Text(lines[0], "code"));
+        Assert.Equal(Text(lines[0], "code"), Text(lines[1], "code"));
         Assert.Equal("None", Text(lines[0], "error"));
         Assert.Equal("On", State(lines[1]));
         Assert.True(lines[1].GetProperty("folderAvailable").GetBoolean());

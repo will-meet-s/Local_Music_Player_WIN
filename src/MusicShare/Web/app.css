@@ -10,3 +10,44 @@ main {
   margin: 0 auto;
   padding: 1.5rem 1rem;
 }
+
+[hidden] {
+  display: none !important;
+}
+
+label {
+  display: block;
+  margin-bottom: 0.5rem;
+}
+
+input,
+button {
+  box-sizing: border-box;
+  min-height: 44px;
+  font: inherit;
+  border-radius: 8px;
+}
+
+input {
+  width: 100%;
+  padding: 0 0.75rem;
+  border: 1px solid #b8b8c0;
+  font-size: 1.25rem;
+  letter-spacing: 0.3em;
+}
+
+button {
+  width: 100%;
+  margin-top: 0.75rem;
+  border: 0;
+  color: #fff;
+  background: #005a9e;
+}
+
+button:disabled {
+  opacity: 0.5;
+}
+
+#message {
+  color: #a4262c;
+}

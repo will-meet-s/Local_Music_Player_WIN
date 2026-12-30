@@ -7,15 +7,15 @@ using Microsoft.AspNetCore.Connections;
 namespace MusicShare.Tests;
 
 /// <summary>真实启动 Kestrel，从回环地址访问。</summary>
-public sealed class ServerTests : IAsyncLifetime
+public abstract class ServerFixture : IAsyncLifetime
 {
-    private readonly TempFolder _music = new();
-    private readonly TempFolder _data = new();
-    private readonly ManualTimeProvider _time = new();
-    private readonly FakeAddresses _addresses = new(FakeAddresses.Loopback());
-    private readonly List<string> _log = new();
+    internal readonly TempFolder _music = new();
+    internal readonly TempFolder _data = new();
+    internal readonly ManualTimeProvider _time = new();
+    internal readonly FakeAddresses _addresses = new(FakeAddresses.Loopback());
+    internal readonly List<string> _log = new();
     private readonly List<IAsyncDisposable> _services = new();
-    private readonly int _firstPort = Ports.Free();
+    internal readonly int _firstPort = Ports.Free();
 
     public Task InitializeAsync() => Task.CompletedTask;
 
@@ -26,7 +26,7 @@ public sealed class ServerTests : IAsyncLifetime
         _data.Dispose();
     }
 
-    private ShareService Create(Action<ShareEnvironment>? adjust = null)
+    internal ShareService Create(Action<ShareEnvironment>? adjust = null)
     {
         var environment = new ShareEnvironment
         {
@@ -46,15 +46,18 @@ public sealed class ServerTests : IAsyncLifetime
         return service;
     }
 
-    private async Task<ShareService> Started()
+    internal async Task<ShareService> Started()
     {
         var service = Create();
         Assert.Equal(ShareStartError.None, await service.StartAsync(_music.Path));
         return service;
     }
 
-    private static Uri Url(ShareService service) => new(Assert.Single(service.Snapshot.Addresses).Url);
+    internal static Uri Url(ShareService service) => new(Assert.Single(service.Snapshot.Addresses).Url);
+}
 
+public sealed class ServerTests : ServerFixture
+{
     private sealed record Page(HttpResponseMessage Response, string Body, string Thumbprint);
 
     private static async Task<Page> Get(Uri url, string? source = null, string? host = null)
@@ -118,7 +121,7 @@ public sealed class ServerTests : IAsyncLifetime
     [InlineData("index.html")]
     [InlineData("..%2f..%2fcert.bin")]
     [InlineData("web/index.html")]
-    [InlineData("api/songs")]
+    [InlineData("package.json")]
     public async Task AnythingOutsideTheFixedList_IsNotFound_AndSendsNoHsts(string path)
     {
         var service = await Started();
@@ -141,6 +144,21 @@ public sealed class ServerTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.Forbidden, page.Response.StatusCode);
         Assert.Equal("{\"error\":\"bad_origin\"}", page.Body);
+    }
+
+    [Theory]
+    [InlineData("main.js")]
+    [InlineData("api.js")]
+    [InlineData("core.js")]
+    [InlineData("messages.js")]
+    public async Task Scripts_AreServedAsJavaScript(string name)
+    {
+        var service = await Started();
+
+        var page = await Get(new Uri(Url(service), name));
+
+        Assert.Equal(HttpStatusCode.OK, page.Response.StatusCode);
+        Assert.Equal("text/javascript", page.Response.Content.Headers.ContentType!.MediaType);
     }
 
     [Fact]

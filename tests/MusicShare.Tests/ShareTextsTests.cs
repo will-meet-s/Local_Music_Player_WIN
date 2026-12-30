@@ -78,4 +78,7 @@ public sealed class ShareTextsTests
         Assert.Equal("关闭", ShareTexts.ToggleText(ShareState.On));
         Assert.Equal(4, Enum.GetValues<ShareState>().Select(ShareTexts.StatusText).Distinct().Count());
     }
+
+    [Fact]
+    public void AccessCodeLine_ShowsTheCode() => Assert.Equal("访问码：042317", ShareTexts.AccessCodeLine("042317"));
 }

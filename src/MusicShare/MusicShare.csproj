@@ -30,7 +30,8 @@
 
   <ItemGroup>
     <!-- 网页资源嵌在程序集里，名字固定为 web/文件名 -->
-    <EmbeddedResource Include="Web\*" LogicalName="web/%(Filename)%(Extension)" />
+    <!-- package.json 只是让 node 把这些脚本当作 ES 模块来测，不打进程序 -->
+    <EmbeddedResource Include="Web\*" Exclude="Web\package.json" LogicalName="web/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

@@ -5,11 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>网页传歌</title>
   <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/main.js"></script>
 </head>
 <body>
   <main>
     <h1>网页传歌</h1>
-    <p>已连接到电脑上的音乐播放器。</p>
+
+    <section id="login" hidden>
+      <form id="login-form" novalidate>
+        <label for="code">访问码（看电脑上软件显示的 6 位数字）</label>
+        <input id="code" type="text" inputmode="numeric" autocomplete="off" maxlength="6">
+        <button id="login-button" type="submit">进入</button>
+      </form>
+    </section>
+
+    <p id="message" role="alert" hidden></p>
+
+    <section id="connected" hidden>
+      <p>已连接到电脑上的音乐文件夹「<span id="folder-name"></span>」。</p>
+    </section>
   </main>
 </body>
 </html>
