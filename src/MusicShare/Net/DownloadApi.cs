@@ -252,8 +252,14 @@ internal sealed partial class DownloadApi
         socket.SendBufferSize = SendBufferSize;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             context.RequestAborted, closed, request.Download.Abort.Token, folder.Replaced);
+        // 电脑端自己要收回这个下载：用户取消、换文件夹
+        using var revoked = CancellationTokenSource.CreateLinkedTokenSource(
+            request.Download.Abort.Token, folder.Replaced);
         using var idle = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _time);
         using var writing = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, idle.Token);
+        // 最后一次写入不看连接：收完最后一个字节就关连接是正常的（设计 v1.3.13）
+        using var lastWriting = CancellationTokenSource.CreateLinkedTokenSource(revoked.Token, idle.Token);
+        var remaining = end - start;
         var buffer = new byte[ReadSize];
         file.Position = start;
 
@@ -270,8 +276,9 @@ internal sealed partial class DownloadApi
             if (wait > TimeSpan.Zero) await Task.Delay(wait, _time, stop.Token);
         }
         await CopyAsync(held);
-        // 连接已经断开时写入照样「成功」，内容其实丢掉了，不能算发完
-        ThrowIfGone();
+        // 这里也不看连接：关得快的下载器，走到这里时连接已经没了。代价是恰好在最后一次写入
+        // （最多 32 KB）里断网会算作发完，和本来就认的「最后一小段断网可能误报」是一回事
+        revoked.Token.ThrowIfCancellationRequested();
         _downloads.Complete(request);
 
         async Task CopyAsync(long length)
@@ -287,7 +294,9 @@ internal sealed partial class DownloadApi
                     ThrowIfGone();
                     _downloads.Sending(request, count);
                     idle.CancelAfter(WriteTimeout);
-                    await context.Response.Body.WriteAsync(buffer.AsMemory(offset, count), writing.Token);
+                    remaining -= count;
+                    await context.Response.Body.WriteAsync(buffer.AsMemory(offset, count),
+                        remaining > 0 ? writing.Token : lastWriting.Token);
                     idle.CancelAfter(Timeout.InfiniteTimeSpan);
                     _downloads.Written(request);
                 }

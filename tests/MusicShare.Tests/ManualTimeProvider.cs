@@ -24,6 +24,15 @@ internal sealed class ManualTimeProvider : TimeProvider
         lock (_timers) return _timers.Any(t => t.DueAt == _now + dueIn);
     }
 
+    /// <summary>这样的计时器有几个。</summary>
+    public int Timers(TimeSpan dueIn)
+    {
+        lock (_timers) return _timers.Count(t => t.DueAt == _now + dueIn);
+    }
+
+    /// <summary>有人改计时器时在它的线程上调用：原来还有多久到点、改成多久。用例借它让那个线程停一停。</summary>
+    public Action<TimeSpan?, TimeSpan>? Changing { get; set; }
+
     public void Advance(TimeSpan by)
     {
         var target = _now + by;
@@ -58,6 +67,7 @@ internal sealed class ManualTimeProvider : TimeProvider
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
             if (_disposed) return false;
+            _owner.Changing?.Invoke(DueAt - _owner._now, dueTime);
             DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : _owner._now + dueTime;
             _period = period;
             return true;

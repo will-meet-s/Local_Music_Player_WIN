@@ -182,6 +182,97 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal(Medium, status.GetProperty("sent").GetInt64());
     }
 
+    /// <summary>
+    /// 每段单独一个连接的下载器收完最后一个字节马上关连接，这时电脑端可能还没走到写完以后的那几行
+    /// （设计 v1.3.13）。两种请求走的路不同：第一个要扣住 3 秒再发，之后的直接发完。
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClosingRightAfterTheLastByte_IsDone(bool firstRequest)
+    {
+        await Ready(("a.mp3", 100 * 1024));
+
+        // 是个竞争：一次只下一首碰不上，8 首同时收尾、多做几轮，让电脑端的线程抢不过来
+        for (var batch = 0; batch < 25; batch++)
+        {
+            var downloads = new List<(Registered Download, Downloader Request)>();
+            for (var i = 0; i < 8; i++)
+            {
+                var download = await Register("a.mp3");
+                if (!firstRequest) await Probe(download);
+                downloads.Add((download, null!));
+            }
+            for (var i = 0; i < 8; i++) downloads[i] = (downloads[i].Download, await Get(downloads[i].Download));
+            var reads = downloads.Select(d => Task.Run(async () =>
+            {
+                await d.Request.ReadAll();
+                d.Request.Disconnect();
+            })).ToArray();
+            if (firstRequest)
+            {
+                await WaitUntil(() => _time.Timers(Hold) >= 8);
+                await Task.Run(() => _time.Advance(Hold));
+            }
+            await Task.WhenAll(reads);
+            await Settled();
+
+            foreach (var (download, _) in downloads)
+                Assert.Equal((batch, "done"), (batch, await State(download)));
+        }
+    }
+
+    /// <summary>
+    /// 在最后一次写入前后关连接（设计 v1.3.13）。电脑端每次写之前、之后都会拨一下写超时计时器，
+    /// 借它把电脑端停在要测的时刻。40 KB 分两次写：第 2 下是第一次写完，第 3 下是最后一次写入开始，
+    /// 第 4 下是最后一次写完。
+    /// </summary>
+    [Theory]
+    [InlineData(true, 2, "active")]
+    [InlineData(false, 2, "active")]
+    // 这个时刻对方还没收到最后一段，仍算发完：设计认下的代价
+    [InlineData(true, 3, "done")]
+    [InlineData(false, 3, "done")]
+    [InlineData(true, 4, "done")]
+    [InlineData(false, 4, "done")]
+    public async Task ClosingAroundTheLastWrite(bool firstRequest, int stopAt, string expected)
+    {
+        await Ready(("a.mp3", Small));
+        var download = await Register("a.mp3");
+        if (!firstRequest) await Probe(download);
+        var writeTimeout = TimeSpan.FromMinutes(5);
+        using var stopped = new ManualResetEventSlim();
+        using var closed = new ManualResetEventSlim();
+        var changes = 0;
+        _time.Changing = (before, after) =>
+        {
+            var arm = after == writeTimeout;
+            var disarm = after == Timeout.InfiniteTimeSpan && before == writeTimeout;
+            if (!(arm || disarm) || Interlocked.Increment(ref changes) != stopAt) return;
+            stopped.Set();
+            closed.Wait(TimeSpan.FromSeconds(5));
+            // 等电脑端的网络层也发现连接关了
+            Thread.Sleep(200);
+        };
+
+        var request = await Get(download);
+        var advance = Task.CompletedTask;
+        if (firstRequest)
+        {
+            await WaitUntil(() => _time.HasTimer(Hold));
+            // 到点的回调可能就在调用的线程上把内容写下去，不能让它停住测试线程
+            advance = Task.Run(() => _time.Advance(Hold));
+        }
+        await request.Read(stopAt < 4 ? 32 * 1024 : Small);
+        await WaitUntil(() => stopped.IsSet);
+        request.Disconnect();
+        closed.Set();
+        await advance;
+        await Settled();
+
+        Assert.Equal(expected, await State(download));
+    }
+
     /// <summary>夸克的顺序：网页读一下；整首请求中途扔掉；探一个字节；分 3 段同时取。</summary>
     [Fact]
     public async Task QuarkSegments_AreDoneOnlyAfterTheLastOne()
