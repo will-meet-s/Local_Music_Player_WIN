@@ -361,6 +361,20 @@ public sealed class AuthApiTests : ServerFixture
         Assert.Equal(before, LogCount);
     }
 
+    /// <summary>关闭功能时被电脑自己断开的请求不是出错。</summary>
+    [Fact]
+    public async Task RequestsCutOffByTurningOff_AreNotLogged()
+    {
+        var service = await Started();
+        var before = LogCount;
+        await using var stalled = await RawRequest.Send(service, 100, sent: 16);
+        await WaitUntil(() => _time.HasTimer(TimeSpan.FromSeconds(15)));
+
+        await service.StopAsync();
+
+        lock (_log) Assert.Equal(new[] { "关闭" }, _log.Skip(before));
+    }
+
     private static async Task WaitUntil(Func<bool> condition)
     {
         for (var i = 0; i < 500 && !condition(); i++) await Task.Delay(10);

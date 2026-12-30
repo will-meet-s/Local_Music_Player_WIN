@@ -159,6 +159,8 @@ public sealed class ServerTests : ServerFixture
 
         Assert.Equal(HttpStatusCode.OK, page.Response.StatusCode);
         Assert.Equal("text/javascript", page.Response.Content.Headers.ContentType!.MediaType);
+        // 升级后浏览器不能混用新旧脚本
+        Assert.Equal("no-cache", page.Response.Headers.CacheControl!.ToString());
     }
 
     [Fact]

@@ -141,6 +141,10 @@ internal sealed class ShareServer : IAsyncDisposable
             {
                 // 对方已经断开，没有可回的
             }
+            catch (IOException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                // 关闭功能时电脑自己断开的请求。没有被断开时的 IOException（如磁盘错误）照常记录
+            }
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 report("请求处理出错", e);
@@ -155,6 +159,7 @@ internal sealed class ShareServer : IAsyncDisposable
             app.MapGet(path, (RequestDelegate)(context =>
             {
                 context.Response.ContentType = contentType;
+                context.Response.Headers.CacheControl = "no-cache";
                 context.Response.ContentLength = bytes.Length;
                 return context.Response.Body.WriteAsync(bytes).AsTask();
             }));

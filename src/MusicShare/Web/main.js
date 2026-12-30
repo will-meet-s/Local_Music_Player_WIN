@@ -15,17 +15,19 @@ function showMessage(text) {
   message.hidden = !text;
 }
 
+// 返回现在是否已登录
 async function refresh() {
   const state = await getState();
   if (state.error) {
     showMessage(errorText(state));
     loginSection.hidden = false;
     connectedSection.hidden = true;
-    return;
+    return false;
   }
   loginSection.hidden = state.authenticated;
   connectedSection.hidden = !state.authenticated;
   if (state.authenticated) folderName.textContent = state.folderName;
+  return state.authenticated;
 }
 
 form.addEventListener('submit', async (event) => {
@@ -47,7 +49,8 @@ form.addEventListener('submit', async (event) => {
     return;
   }
   input.value = '';
-  await refresh();
+  // 访问码对了却仍是未登录：浏览器没有存下 Cookie。不能只回到空的登录框
+  if (!(await refresh()) && message.hidden) showMessage(errorText({ error: 'unknown' }));
 });
 
 refresh();
