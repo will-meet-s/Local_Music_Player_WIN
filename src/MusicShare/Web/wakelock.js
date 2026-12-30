@@ -11,18 +11,23 @@ async function update() {
   }
   if (lock || requesting || !navigator.wakeLock || document.visibilityState !== 'visible') return;
   requesting = true;
+  let acquired;
   try {
-    const acquired = await navigator.wakeLock.request('screen');
-    lock = acquired;
-    acquired.addEventListener('release', () => {
-      if (lock === acquired) lock = null;
-    });
-    if (!users.size) await acquired.release();
+    acquired = await navigator.wakeLock.request('screen');
   } catch {
     // 省电模式等情况下会被拒绝
+    return;
   } finally {
     requesting = false;
   }
+  lock = acquired;
+  acquired.addEventListener('release', () => {
+    if (lock === acquired) lock = null;
+    // 放开要一点时间，这期间可能又有人要用
+    update();
+  });
+  // 请求期间使用者已经都放开了
+  if (!users.size) update();
 }
 
 export function keepAwake(user, on) {

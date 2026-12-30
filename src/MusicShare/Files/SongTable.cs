@@ -18,7 +18,10 @@ internal sealed class SongTable
     private volatile IReadOnlyDictionary<string, string> _paths = new Dictionary<string, string>();
 
     /// <summary>重新列一遍文件夹。按子文件夹、再按歌名排。</summary>
-    public IReadOnlyList<Song> List(string folder, CancellationToken cancellationToken)
+    /// <returns>
+    /// 列完时文件夹已经不在时为 null，编号表保持原样：U 盘插回来后，已打开的网页手里的编号还要能用。
+    /// </returns>
+    public IReadOnlyList<Song>? List(string folder, CancellationToken cancellationToken)
     {
         var paths = new Dictionary<string, string>();
         var songs = new List<Song>();
@@ -44,6 +47,8 @@ internal sealed class SongTable
             songs.Add(new Song(id, file.Name, size, slash < 0 ? "" : relative[..slash]));
         }
 
+        // 列完再看：中途文件夹没了时列出来的是半截的
+        if (!Directory.Exists(folder)) return null;
         _paths = paths;
         return songs
             .OrderBy(s => s.Folder, NaturalStringComparer.Instance)

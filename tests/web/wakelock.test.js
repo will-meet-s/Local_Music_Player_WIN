@@ -22,7 +22,9 @@ Object.defineProperty(globalThis, 'navigator', {
         const lock = {
           released: false,
           addEventListener: (name, handler) => listeners.push(handler),
+          // 真实的锁不是马上放完的
           async release() {
+            await new Promise((resolve) => setTimeout(resolve, 5));
             if (lock.released) return;
             lock.released = true;
             listeners.forEach((l) => l());
@@ -36,7 +38,9 @@ Object.defineProperty(globalThis, 'navigator', {
 });
 
 const { keepAwake } = await import('../../src/MusicShare/Web/wakelock.js');
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+// 只让拿锁的请求完成，不等释放
+const acquired = () => new Promise((resolve) => setImmediate(resolve));
 
 test('一方传完时另一方还在传，屏幕保持常亮', async () => {
   keepAwake('upload', true);
@@ -85,6 +89,30 @@ test('回到前台时还在传就重新请求', async () => {
   await settle();
   assert.equal(held(), 1);
   keepAwake('upload', false);
+  await settle();
+  assert.equal(held(), 0);
+});
+
+test('一方刚放开、锁还没放完时另一方开始，仍保持常亮', async () => {
+  keepAwake('upload', true);
+  await settle();
+  keepAwake('upload', false);
+  keepAwake('download', true);
+  await settle();
+  assert.equal(held(), 1);
+  keepAwake('download', false);
+  await settle();
+  assert.equal(held(), 0);
+});
+
+test('刚拿到就要放开、还没放完时又有人用，仍保持常亮', async () => {
+  keepAwake('upload', true);
+  keepAwake('upload', false);
+  await acquired();
+  keepAwake('download', true);
+  await settle();
+  assert.equal(held(), 1);
+  keepAwake('download', false);
   await settle();
   assert.equal(held(), 0);
 });

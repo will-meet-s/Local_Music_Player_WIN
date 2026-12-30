@@ -44,8 +44,8 @@ async function refresh(reload = false) {
   const state = await getState();
   if (state.error) {
     showMessage(errorText(state));
-    loginSection.hidden = false;
-    connectedSection.hidden = true;
+    // 已经连上的页面保留（设计 v1.3.9）：会话多半还有效，退回登录框会打断正在进行的传输
+    if (connectedSection.hidden) loginSection.hidden = false;
     return false;
   }
   loginSection.hidden = state.authenticated;

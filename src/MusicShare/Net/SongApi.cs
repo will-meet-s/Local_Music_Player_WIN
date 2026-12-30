@@ -35,8 +35,7 @@ internal sealed class SongApi
     {
         var folder = _folder();
         var songs = await Task.Run(() => folder.Songs.List(folder.Path, context.RequestAborted));
-        // 列完再看：中途文件夹没了时列出来的是半截的
-        if (!Directory.Exists(folder.Path))
+        if (songs is null)
         {
             await UnavailableAsync(context);
             return;

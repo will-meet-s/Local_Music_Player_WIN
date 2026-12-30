@@ -321,6 +321,22 @@ public sealed class SongListTests : ServerFixture
     }
 
     [Fact]
+    public async Task ListingWhileTheFolderIsGone_KeepsTheIds()
+    {
+        var a = Put(_music, "a.mp3", Bytes(10, 1));
+        var (_, browser) = await Ready();
+        var (_, songs) = await List(browser);
+        var away = _music.Path + "-away";
+
+        Directory.Move(_music.Path, away);
+        var unavailable = await browser.Json(HttpMethod.Get, "api/songs");
+        Directory.Move(away, _music.Path);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.Status);
+        Assert.Equal(Sha(a), (await HashValues(browser, songs[0].Id))[0].Value);
+    }
+
+    [Fact]
     public async Task List_IsGoneAfterTheFeatureIsClosed()
     {
         Put(_music, "a.mp3", new byte[1]);
