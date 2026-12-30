@@ -26,6 +26,8 @@
   <ItemGroup>
     <!-- 用当前 Windows 用户的密钥加密证书私钥 -->
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
+    <!-- 面板上的二维码 -->
+    <PackageReference Include="Net.Codecrete.QrCodeGenerator" Version="3.2.1" />
   </ItemGroup>
 
   <ItemGroup>

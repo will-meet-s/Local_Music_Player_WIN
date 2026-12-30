@@ -12,6 +12,8 @@ public static class ShareTexts
         "首次打开会提示连接不安全，这是正常的，选继续访问即可。手机夸克重新打开后可能会再提示一次。" +
         "电脑：点『高级』，再点『继续前往』。iPhone：点『显示详细信息』，再点『访问此网站』。";
     public const string FirewallNote = "其他设备打不开时，请在 Windows 防火墙中允许本软件";
+    public const string QrNote = "请每次用同一个浏览器打开，否则不会显示下载过哪些歌；微信、钉钉等 App 里打开时下载可能受限";
+    public const string QrAddressLabel = "二维码对应的地址";
 
     public static string AccessCodeLine(string code) => $"访问码：{code}";
 

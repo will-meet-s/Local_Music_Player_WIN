@@ -20,6 +20,15 @@
             <Border Height="1" Background="{StaticResource SeparatorBrush}" />
             <!-- 可以选中复制 -->
             <TextBlock x:Name="AddressText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            <!-- 有多个地址时选二维码用哪一个 -->
+            <ComboBox x:Name="QrAddressBox" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                      SelectionChanged="OnQrAddressChanged" />
+            <!-- 深色主题下也是黑码白底，扫码软件才认得；四周留白在代码里设 -->
+            <Border x:Name="QrBorder" Background="White" HorizontalAlignment="Center">
+                <Path x:Name="QrPath" Fill="Black" />
+            </Border>
+            <TextBlock x:Name="QrNoteText" TextWrapping="Wrap" FontSize="11"
+                       Foreground="{StaticResource SecondaryTextBrush}" />
             <TextBlock x:Name="CertificateText" TextWrapping="Wrap" FontSize="11"
                        Foreground="{StaticResource SecondaryTextBrush}" />
             <TextBlock x:Name="FirewallText" TextWrapping="Wrap" FontSize="11"
