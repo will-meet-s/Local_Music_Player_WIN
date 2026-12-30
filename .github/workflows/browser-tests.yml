@@ -1,0 +1,32 @@
+# MPC-750 网页传歌：用正式版 Chrome 和 Edge 跑 tests/browser
+name: browser-tests
+on:
+  push:
+    branches: ['feature/mpc-750-lan-share']
+    paths: ['src/MusicShare/**', 'src/MusicCore/**', 'tests/browser/**', 'tests/MusicShare.TestHost/**', '.github/workflows/browser-tests.yml']
+jobs:
+  browser:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, msedge]
+    env:
+      WMP_BROWSER: ${{ matrix.browser }}
+      WMP_FULL: 1
+      # 放在 C 盘：检出代码的盘剩余空间不一定够
+      WMP_TEST_TEMP: C:\wmp-browser-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: dotnet build tests/MusicShare.TestHost -c Release
+      - run: npm ci
+        working-directory: tests/browser
+      - run: npm test
+        working-directory: tests/browser

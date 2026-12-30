@@ -1,0 +1,10 @@
+{
+  "name": "music-share-browser-tests",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node run.js" },
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  }
+}
