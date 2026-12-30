@@ -119,6 +119,26 @@ public sealed class DownloadTests : ServerFixture
 
     private static string Range(long start, long end) => $"bytes={start}-{end - 1}";
 
+    [Fact]
+    public async Task SentStaysCloseToWhatThePhoneReceived()
+    {
+        const int size = 60 * 1024 * 1024;
+        await Ready(("长.flac", size));
+        var download = await Register("长.flac");
+        await Probe(download);
+
+        var request = await Get(download);
+        await request.Read(16 * 1024 * 1024);
+        // 这边停着不读，让电脑端把缓冲写满
+        await Task.Delay(500);
+        var buffered = await Sent(download) - request.Received;
+        request.Disconnect();
+        await Settled();
+
+        // 发送缓冲限在 256 KB：网页进度最多超前这么些（含两端缓冲）
+        Assert.InRange(buffered, 0, 2 * 1024 * 1024);
+    }
+
     [Theory]
     [InlineData(Small)]
     [InlineData(Medium)]

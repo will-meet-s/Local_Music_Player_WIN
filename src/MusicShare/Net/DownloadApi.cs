@@ -16,6 +16,7 @@ internal sealed partial class DownloadApi
 
     // 每写这么多记一次「发出了新内容」。大了的话网速慢的手机会被当成中断
     private const int WriteSize = 32 * 1024;
+    private const int SendBufferSize = 256 * 1024;
 
     private const int HeldBytes = 64 * 1024;
     private const int MaxStatusIds = 100;
@@ -246,6 +247,9 @@ internal sealed partial class DownloadApi
     {
         var closed = context.Features.Get<IConnectionLifetimeFeature>()!.ConnectionClosed;
         var socket = context.Features.Get<IConnectionSocketFeature>()!.Socket;
+        // 进度按写进系统缓冲的量算。缓冲默认能涨到几兆，一首歌才几兆：手机没收到多少就显示发了大半，
+        // 甚至误显示「电脑已发完」。限小只能缩小误差，手机端的接收缓冲仍在（设计 v1.3.11）
+        socket.SendBufferSize = SendBufferSize;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             context.RequestAborted, closed, request.Download.Abort.Token, folder.Replaced);
         using var idle = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _time);
