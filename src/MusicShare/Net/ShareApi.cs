@@ -12,8 +12,9 @@ namespace MusicShare.Net;
 /// <param name="Path">完整路径，只在电脑端用。</param>
 /// <param name="Replaced">换了别的文件夹时触发。</param>
 /// <param name="Songs">这个文件夹的歌曲编号。</param>
+/// <param name="Previous">换过来之前那个文件夹的歌曲编号，只用来说清楚旧编号为什么不能用。</param>
 internal sealed record FolderState(string Name, bool Available, string Generation, string Path,
-    CancellationToken Replaced, SongTable Songs);
+    CancellationToken Replaced, SongTable Songs, SongTable? Previous = null);
 
 /// <summary>HTTP 接口和它们的通用规则（MPC-750 设计 2.3、5.1）。一次开启用一个实例。</summary>
 internal sealed class ShareApi
@@ -35,11 +36,14 @@ internal sealed class ShareApi
     private readonly Func<FolderState> _folder;
     private readonly UploadApi _uploads;
     private readonly SongApi _songs;
+    private readonly DownloadApi _downloads;
 
-    public ShareApi(AccessCode code, TimeProvider time, Func<FolderState> folder, UploadApi uploads, SongApi songs)
+    public ShareApi(AccessCode code, TimeProvider time, Func<FolderState> folder, UploadApi uploads, SongApi songs,
+        DownloadApi downloads)
     {
         _uploads = uploads;
         _songs = songs;
+        _downloads = downloads;
         _code = code;
         _time = time;
         _limiter = new LoginLimiter(time);
@@ -84,6 +88,7 @@ internal sealed class ShareApi
         app.MapPost("/api/login", (RequestDelegate)LoginAsync);
         _uploads.Map(app);
         _songs.Map(app);
+        _downloads.Map(app);
     }
 
     public static Task WriteErrorAsync(HttpContext context, int status, string error) =>

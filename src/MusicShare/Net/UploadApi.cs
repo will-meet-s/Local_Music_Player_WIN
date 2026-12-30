@@ -23,12 +23,14 @@ internal sealed class UploadApi
     private readonly TransferRegistry _transfers;
     private readonly Action<string, string> _saved;
     private readonly Action _checkFolder;
+    private readonly DownloadRegistry _downloads;
 
     /// <param name="saved">一个文件存好了：（文件夹, 完整路径）。</param>
     /// <param name="checkFolder">读写文件夹出了错，马上核对它还在不在。</param>
     public UploadApi(TimeProvider time, Func<FolderState> folder, UploadStore store, HashCache hashes,
-        TransferRegistry transfers, Action<string, string> saved, Action checkFolder)
+        TransferRegistry transfers, DownloadRegistry downloads, Action<string, string> saved, Action checkFolder)
     {
+        _downloads = downloads;
         _time = time;
         _folder = folder;
         _store = store;
@@ -256,8 +258,10 @@ internal sealed class UploadApi
     private Task StatusAsync(HttpContext context)
     {
         var id = context.Request.RouteValues["id"] as string;
+        if (TransferRegistry.IsId(id) && _downloads.Find(id!, SessionOf(context)) is { } download)
+            return Reply.Ok(DownloadApi.Describe(_downloads.Status(download))).WriteAsync(context);
         var transfer = TransferRegistry.IsId(id) ? _transfers.Find(id!, SessionOf(context)) : null;
-        return (transfer is null ? Reply.UnknownTransfer : Describe(transfer)).WriteAsync(context);
+        return (transfer is null ? Reply.UnknownTransfer : Reply.Ok(Describe(transfer))).WriteAsync(context);
     }
 
     private async Task CancelAsync(HttpContext context)
@@ -268,24 +272,47 @@ internal sealed class UploadApi
             await Reply.BadRequest.WriteAsync(context);
             return;
         }
+        if (_downloads.Find(id!, SessionOf(context)) is { } download)
+        {
+            var status = _downloads.Cancel(download);
+            await Reply.Ok(status.State == DownloadState.Done
+                ? DownloadApi.Describe(status)
+                : new { state = "cancelled" }).WriteAsync(context);
+            return;
+        }
         var transfer = await _transfers.CancelAsync(id!, SessionOf(context));
         var reply = transfer is null ? Reply.UnknownTransfer
-            : transfer.State == TransferState.Done ? Describe(transfer)
+            : transfer.State == TransferState.Done ? Reply.Ok(Describe(transfer))
             : Reply.Ok(new { state = "cancelled" });
         await reply.WriteAsync(context);
     }
 
-    private static Reply Describe(Transfer transfer) => transfer.State switch
+    /// <summary>状态查询里一个上传的样子。</summary>
+    public static Dictionary<string, object?> Describe(Transfer transfer)
     {
-        TransferState.Done => Reply.Ok(transfer.Name is null
-            ? new { state = "done", sent = transfer.Sent, total = transfer.Total, result = transfer.Result }
-            : new { state = "done", sent = transfer.Sent, total = transfer.Total, result = transfer.Result, name = transfer.Name }),
-        TransferState.Cancelled => Reply.Ok(new { state = "cancelled" }),
-        TransferState.Failed => Reply.Ok(transfer.Error is null
-            ? new { state = "failed" }
-            : new { state = "failed", error = transfer.Error }),
-        _ => Reply.Ok(new { state = "active", sent = transfer.Sent, total = transfer.Total })
-    };
+        var result = new Dictionary<string, object?>
+        {
+            ["state"] = transfer.State switch
+            {
+                TransferState.Done => "done",
+                TransferState.Cancelled => "cancelled",
+                TransferState.Failed => "failed",
+                _ => "active"
+            }
+        };
+        if (transfer.State is TransferState.Done or TransferState.Active or TransferState.Committing)
+        {
+            result["sent"] = transfer.Sent;
+            result["total"] = transfer.Total;
+        }
+        if (transfer.State == TransferState.Done)
+        {
+            result["result"] = transfer.Result;
+            if (transfer.Name is not null) result["name"] = transfer.Name;
+        }
+        if (transfer.State == TransferState.Failed && transfer.Error is not null) result["error"] = transfer.Error;
+        return result;
+    }
 
     private static string SessionOf(HttpContext context) => (string)context.Items[ShareApi.SessionKey]!;
 

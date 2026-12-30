@@ -68,6 +68,10 @@ internal sealed class TransferRegistry
     /// <summary>正在传的个数变了。</summary>
     public event Action? ActiveChanged;
 
+    /// <summary>浏览器自己下载的那些占了几个名额。它们另有登记，名额和这里的一起算。</summary>
+    public Func<int> OtherActive { get; init; } = () => 0;
+
+    /// <summary>正在传的上传。</summary>
     public int ActiveCount
     {
         get { lock (_sync) return _active; }
@@ -76,7 +80,20 @@ internal sealed class TransferRegistry
     /// <summary>名额是不是已经占满。</summary>
     public bool IsFull
     {
-        get { lock (_sync) return _active >= MaxActive; }
+        get { lock (_sync) return Full; }
+    }
+
+    private bool Full => _active + OtherActive() >= MaxActive;
+
+    /// <summary>名额没满就执行 <paramref name="take"/>。检查和占用在同一把锁里。</summary>
+    public bool TryReserve(Action take)
+    {
+        lock (_sync)
+        {
+            if (Full) return false;
+            take();
+            return true;
+        }
     }
 
     public static bool IsId(string? id) =>
@@ -92,7 +109,7 @@ internal sealed class TransferRegistry
                 return existing.Session == session && existing.State == TransferState.Cancelled
                     ? RegisterResult.Cancelled
                     : RegisterResult.Duplicate;
-            if (_active >= MaxActive)
+            if (Full)
             {
                 // 内容没收完就回 503 时连接会被重置，网页多半收不到。记下来让它能按编号查到原因，不占名额
                 var refused = new Transfer(id, session, total)

@@ -58,6 +58,12 @@ public sealed class ShareService : IAsyncDisposable
         get { lock (_sync) return _snapshot; }
     }
 
+    /// <summary>浏览器自己下载的登记，关闭状态下为 null。只给自动测试看。</summary>
+    internal DownloadRegistry? Downloads
+    {
+        get { lock (_sync) return _session?.Downloads; }
+    }
+
     /// <summary>在任意线程触发，界面自行切回 UI 线程。</summary>
     public event Action? Changed;
 
@@ -117,23 +123,27 @@ public sealed class ShareService : IAsyncDisposable
 
             var code = AccessCode.Generate();
             var shared = new SharedFolder(path);
-            var transfers = new TransferRegistry(_environment.Time);
+            var downloads = new DownloadRegistry(_environment.Time);
+            var transfers = new TransferRegistry(_environment.Time) { OtherActive = () => downloads.ActiveCount };
+            var closing = new CancellationTokenSource();
             hashes = new HashCache(_environment.DataDirectory);
             var uploads = new UploadApi(_environment.Time, () => Describe(shared),
-                new UploadStore(hashes, _environment.FreeSpace, _environment.CreatePart), hashes, transfers,
+                new UploadStore(hashes, _environment.FreeSpace, _environment.CreatePart), hashes, transfers, downloads,
                 // 能走到这里的请求都在访问码显示出来之后，那时 session 已经建好
                 (to, saved) => OnUploaded(session!, to, saved), CheckSoon);
             var songs = new SongApi(_environment.Time, () => Describe(shared), hashes, CheckSoon);
-            var api = new ShareApi(code, _environment.Time, () => Describe(shared), uploads, songs);
+            var files = new DownloadApi(_environment.Time, () => Describe(shared), downloads, transfers, hashes,
+                CheckSoon, closing.Token);
+            var api = new ShareApi(code, _environment.Time, () => Describe(shared), uploads, songs, files);
 
             var server = await ShareServer.StartAsync(_environment.FirstPort, _environment.Bind,
                 certificate, connections, api, Report).ConfigureAwait(false);
             if (server is null) return ShareStartError.PortUnavailable;
 
-            session = new Session(shared, code, server, connections, certificate, transfers, hashes);
-            transfers.ActiveChanged += () => Update(s => _session == session
-                ? s with { ActiveTransfers = session.Transfers.ActiveCount }
-                : s);
+            session = new Session(shared, code, server, connections, certificate, transfers, downloads, closing,
+                hashes);
+            transfers.ActiveChanged += () => CountTransfers(session);
+            downloads.Changed += () => CountTransfers(session);
         }
         finally
         {
@@ -200,10 +210,12 @@ public sealed class ShareService : IAsyncDisposable
             lock (_sync)
             {
                 old = session.Folder;
-                session.Folder = new SharedFolder(next);
+                session.Folder = new SharedFolder(next, old.Songs);
             }
             // 传到旧文件夹的上传中断，各自删掉临时文件
             old.Replace();
+            // 包括还在等浏览器确认的：没有连接可断，地址要在这里作废
+            session.Downloads.Invalidate("folder_switched");
             Update(s => s with { FolderAvailable = available });
             Report("切换文件夹");
         }
@@ -232,7 +244,7 @@ public sealed class ShareService : IAsyncDisposable
             var name = Path.GetFileName(folder.Path);
             // 整个盘符作文件夹时没有文件名
             return new FolderState(name.Length > 0 ? name : folder.Path, _snapshot.FolderAvailable, folder.Generation,
-                folder.Path, folder.Replaced, folder.Songs);
+                folder.Path, folder.Replaced, folder.Songs, folder.Previous);
         }
     }
 
@@ -267,6 +279,11 @@ public sealed class ShareService : IAsyncDisposable
         }
     }
 
+    /// <summary>面板上的「正在传输 N 个」：上传加上浏览器自己的下载。</summary>
+    private void CountTransfers(Session session) => Update(s => _session == session
+        ? s with { ActiveTransfers = session.Transfers.ActiveCount + session.Downloads.ActiveCount }
+        : s);
+
     /// <summary>读写文件夹出错时马上核对，不等下一个 5 秒。</summary>
     private void CheckSoon()
     {
@@ -292,6 +309,8 @@ public sealed class ShareService : IAsyncDisposable
             session.UploadTimer?.Dispose();
             // 先让传输停下来删掉临时文件，再停服务
             session.Transfers.AbortAll(null);
+            session.Downloads.Invalidate(null);
+            session.Closing.Cancel();
             try
             {
                 await session.Server.DisposeAsync().ConfigureAwait(false);
@@ -328,6 +347,9 @@ public sealed class ShareService : IAsyncDisposable
         var available = Directory.Exists(folder);
         // 检查期间可能已经关闭或换了文件夹，这时结果作废
         Update(s => _session == session && session.Folder.Path == folder ? s with { FolderAvailable = available } : s);
+
+        // 下载停住、超时只和时间有关，没有事件，在这里跟上
+        CountTransfers(session);
 
         // 一次性定时器，做完再排下一次，慢盘上不会叠在一起
         lock (_sync)
@@ -416,8 +438,9 @@ public sealed class ShareService : IAsyncDisposable
     {
         private readonly CancellationTokenSource _replaced = new();
 
-        public SharedFolder(string path)
+        public SharedFolder(string path, SongTable? previous = null)
         {
+            Previous = previous;
             Path = path;
             Replaced = _replaced.Token;
         }
@@ -428,6 +451,7 @@ public sealed class ShareService : IAsyncDisposable
 
         public string Path { get; }
         public SongTable Songs { get; } = new();
+        public SongTable? Previous { get; }
         public string Generation { get; } = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
     }
 
@@ -435,8 +459,11 @@ public sealed class ShareService : IAsyncDisposable
     private sealed class Session
     {
         public Session(SharedFolder folder, AccessCode code, ShareServer server, ConnectionGate connections,
-            X509Certificate2 certificate, TransferRegistry transfers, HashCache hashes)
+            X509Certificate2 certificate, TransferRegistry transfers, DownloadRegistry downloads,
+            CancellationTokenSource closing, HashCache hashes)
         {
+            Downloads = downloads;
+            Closing = closing;
             Transfers = transfers;
             Hashes = hashes;
             Folder = folder;
@@ -455,6 +482,10 @@ public sealed class ShareService : IAsyncDisposable
         public ITimer? AddressTimer { get; set; }
         public bool AddressPending { get; set; }
         public TransferRegistry Transfers { get; }
+        public DownloadRegistry Downloads { get; }
+
+        /// <summary>关闭时触发。</summary>
+        public CancellationTokenSource Closing { get; }
         public HashCache Hashes { get; }
         public ITimer? UploadTimer { get; set; }
         public List<(string Folder, string Path)> Uploaded { get; } = new();
