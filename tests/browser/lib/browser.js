@@ -35,11 +35,13 @@ function prepare({ data, saveDownloads }) {
     else click.call(this);
   };
 
-  // 选文件夹的界面自动化点不了，记下有没有被调用，返回浏览器内部的一个文件夹
+  // 选文件夹的界面自动化点不了，记下有没有被调用，返回浏览器内部的一个文件夹（lib/local.js）
   window.wmpPicked = 0;
+  window.wmpFolder = 'wmp-test';
   window.showDirectoryPicker = async () => {
     window.wmpPicked++;
-    return (await navigator.storage.getDirectory()).getDirectoryHandle('wmp-test', { create: true });
+    if (window.wmpFolder === null) throw new DOMException('用户取消', 'AbortError');
+    return (await navigator.storage.getDirectory()).getDirectoryHandle(window.wmpFolder, { create: true });
   };
 
   // 测试可以设 window.wmpFetch 来拦下网页发的请求。返回 undefined 表示照常发出
@@ -79,13 +81,16 @@ export async function openBrowser(t, host, { kind = 'quark', relay, viewport, pr
   }
   later(t, () => context.close());
 
-  const session = { context, host, downloads: [], uploads: [], errors: [], open: () => openPage(session) };
+  const session = { context, host, downloads: [], uploads: [], contents: [], errors: [], open: () => openPage(session) };
   await context.exposeFunction('wmpDownload', (value) => session.downloads.push(value));
   await context.addInitScript(prepare, { data: agents[kind].data, saveDownloads: true });
   if (init) await context.addInitScript(init);
   context.on('page', (page) => page.on('pageerror', (error) => session.errors.push(String(error))));
   context.on('request', (request) => {
     if (request.method() === 'PUT') session.uploads.push(request.url());
+    // 直接存入取歌曲内容，记下歌曲编号
+    const song = /\/api\/songs\/([0-9a-f]{32})\/content/.exec(request.url());
+    if (song) session.contents.push(song[1]);
   });
   return session;
 }

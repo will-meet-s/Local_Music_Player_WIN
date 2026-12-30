@@ -6,7 +6,7 @@
 dotnet build tests/MusicShare.TestHost -c Release
 cd tests/browser
 npm ci
-npm test                                        # 全部，约 7 分钟
+npm test                                        # 全部，约 8 分钟
 npm test -- --test-name-pattern=TC-750-200      # 只跑一条
 ```
 
@@ -18,7 +18,7 @@ npm test -- --test-name-pattern=TC-750-200      # 只跑一条
 
 - 夸克的网页行为靠改写浏览器标识得到，下载程序由 `lib/phone.js` 扮演，**不能代替真机**。
 - 断网、限速、丢回应由 `lib/relay.js` 完成。它是浏览器的代理，网址和 `Host` 仍是软件显示的地址。
-- 直接存入本地文件夹的用例还没有写，等功能做完。
+- 直接存入时，本地文件夹用浏览器的私有存储代替（`lib/local.js`）。真的选择框、授权提示、`.crswap` 和磁盘写满都测不到，**要在 Windows 真机上测**。
 
 ## 不在浏览器里跑的用例
 

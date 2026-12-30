@@ -16,6 +16,7 @@ import {
 import { later } from './lib/cleanup.js';
 import { data, fingerprint, GB, MB, makeFile, rename, sha256, tree, workspace } from './lib/files.js';
 import { Api, newId, send, startHost } from './lib/host.js';
+import * as local from './lib/local.js';
 import { Phone } from './lib/phone.js';
 import { startRelay } from './lib/relay.js';
 import { sleep, until } from './lib/wait.js';
@@ -67,7 +68,7 @@ test('TC-750-030 不主动对外网开放', async (t) => {
   assert.deepEqual((await sockets(host.pid)).filter(([protocol, , , state]) => protocol.startsWith('udp') || /^LISTEN/.test(state)), []);
 });
 
-test('TC-750-031 加密传输（上传，和浏览器自己下载）', async (t) => {
+test('TC-750-031 加密传输', async (t) => {
   const { work, host } = await start(t);
   const relay = await startRelay(t);
   relay.record = [];
@@ -86,8 +87,15 @@ test('TC-750-031 加密传输（上传，和浏览器自己下载）', async (t)
   const content = await page.evaluate(async (address) => (await fetch(address)).text(), url);
   assert.equal(content, mark.repeat(5000));
 
+  // 再直接存入一次
+  const direct = await connect(t, host, { relay, kind: 'chrome' });
+  await local.pick(direct.page);
+  await local.download(direct.page, 'mark.mp3');
+  await local.show(direct.page, 'mark.mp3', local.saved);
+  assert.equal(await local.sha256(direct.page, `${local.local}/mark.mp3`), await sha256(file));
+
   const recorded = Buffer.concat(relay.record);
-  assert.ok(recorded.length > 2 * content.length, `只记录到 ${recorded.length} 字节`);
+  assert.ok(recorded.length > 3 * content.length, `只记录到 ${recorded.length} 字节`);
   assert.equal(recorded.includes(mark), false);
   assert.equal(recorded.includes(host.code), false);
 
@@ -158,8 +166,7 @@ test('TC-750-070 不能删除、覆盖、修改', async (t) => {
   assert.equal(await session.page.getByRole('button', { name: /删除|改名|重命名|移动/ }).count(), 0);
 });
 
-// 第 1 步的接口属于直接存入，等做完再写
-test('TC-750-095 下载请求路径越界（下载地址里的歌名）', async (t) => {
+test('TC-750-095 下载请求路径越界', async (t) => {
   const { work, host } = await start(t, [data.A]);
   const mark = 'WMP750-SECRET-MARK';
   await fs.writeFile(path.join(work.base, '外部.mp3'), mark);
@@ -172,19 +179,22 @@ test('TC-750-095 下载请求路径越界（下载地址里的歌名）', async 
     encodeURIComponent(path.join(work.base, '外部.mp3')), encodeURIComponent('D:\\MPC750\\外部.mp3'),
     encodeURIComponent('\\\\?\\D:\\MPC750\\secret.txt'), 'file:///C:/Windows/win.ini', newId(),
   ]) {
+    // 直接存入的接口：用它代替歌曲编号
+    const direct = await send(host.url, { headers: api.headers(), path: `/api/songs/${name}/content?d=${newId()}` });
+    assert.ok(direct.status >= 400, `${name} 返回 ${direct.status}`);
+    // 浏览器自己下载的接口：用它代替歌名
     const { id } = await api.register(A);
     // 用 path 而不是网址：网址里的 ../ 会先被合并掉
     const reply = await send(host.url, { headers: api.headers(), path: `/api/downloads/${id}/${name}` });
     if (reply.status === 200) assert.equal(createHash('sha256').update(reply.body).digest('hex'), content, name);
     else assert.ok(reply.status >= 400, `${name} 返回 ${reply.status}`);
-    const all = Buffer.concat([reply.body, Buffer.from(JSON.stringify(reply.headers))]);
+    const all = Buffer.concat([direct, reply].flatMap((r) => [r.body, Buffer.from(JSON.stringify(r.headers))]));
     for (const secret of [mark, work.base]) assert.equal(all.includes(secret), false, name);
   }
 });
 
-// 第 2 步只有浏览器自己下载的接口；直接存入的等做完再写
 test('TC-750-096 指向外部的链接', async (t) => {
-  const { work, host } = await start(t, [(f) => makeFile(f, '换.mp3', 1000), (f) => makeFile(f, '换2.mp3', 1000)]);
+  const { work, host } = await start(t, ['换.mp3', '换2.mp3', '换3.mp3'].map((n) => (f) => makeFile(f, n, 1000)));
   const mark = 'WMP750-OUTSIDE-MARK';
   const outside = path.join(work.base, '外部');
   await fs.mkdir(outside);
@@ -194,7 +204,7 @@ test('TC-750-096 指向外部的链接', async (t) => {
 
   const api = await Api.login(host);
   const songs = await api.songs();
-  assert.deepEqual(songs.map((s) => s.name).sort(), ['换.mp3', '换2.mp3'].sort());
+  assert.deepEqual(songs.map((s) => s.name).sort(), ['换.mp3', '换2.mp3', '换3.mp3'].sort());
 
   const swap = async (name) => {
     await fs.rm(path.join(work.music, name));
@@ -216,6 +226,11 @@ test('TC-750-096 指向外部的链接', async (t) => {
   } else {
     assert.equal(registered.json.error, 'file_missing');
   }
+  // 直接存入的接口
+  await swap('换3.mp3');
+  const direct = await api.get(`/api/songs/${songs.find((s) => s.name === '换3.mp3').id}/content?d=${newId()}`);
+  assert.ok(direct.status >= 400);
+  assert.equal(direct.body.includes(mark), false);
 });
 
 test('TC-750-125 地址变化的时限', async (t) => {

@@ -12,6 +12,8 @@ export async function startRelay(t) {
   const relay = {
     // 上传限速，字节/秒。其他请求不限
     uploadRate: null,
+    // 直接存入的下载限速，字节/秒：一个连接连续收到超过 64 KB 时才限
+    downloadRate: null,
     // 上传的内容马上全部收下，再按 uploadRate 转给电脑。浏览器会先报告发完
     uploadBuffered: false,
     // 不再转发任何数据，也不断开；新的连接接受了但没有回应
@@ -35,7 +37,8 @@ export async function startRelay(t) {
     },
     // 恢复网络，回到正常转发。冻结过的旧连接已经丢了数据，一律断开
     restore() {
-      Object.assign(relay, { onUploadReply: null, uploadForwardLimit: null, uploadRate: null, uploadBuffered: false });
+      Object.assign(relay, { onUploadReply: null, uploadForwardLimit: null, uploadRate: null, uploadBuffered: false,
+        downloadRate: null });
       if (relay.frozen) relay.drop();
       relay.frozen = false;
       relay.offline = false;
@@ -129,8 +132,12 @@ export async function startRelay(t) {
   }
 
   async function down(target, client, connection) {
+    let due = 0;
+    let received = 0;
     try {
       for await (const chunk of target) {
+        // 发过新的请求，重新数
+        received = connection.burst > 0 ? chunk.length : received + chunk.length;
         relay.record?.push(chunk);
         if (relay.frozen) continue;
         if (connection.burst > uploadStart && relay.onUploadReply) {
@@ -140,6 +147,12 @@ export async function startRelay(t) {
           if (relay.frozen || relay.offline) continue;
         }
         connection.burst = 0;
+        if (relay.downloadRate && received > uploadStart) {
+          due = Math.max(due, Date.now() - 200) + (chunk.length / relay.downloadRate) * 1000;
+          const wait = due - Date.now();
+          if (wait >= 2) await sleep(wait);
+          if (relay.frozen) continue;
+        }
         await write(client, chunk);
       }
     } catch {

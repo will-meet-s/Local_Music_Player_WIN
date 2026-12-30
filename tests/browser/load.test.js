@@ -4,10 +4,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import {
-  closeBrowsers, connect, enterCode, openBrowser, press, ready, row, rows, status, upload, uploaded,
+  closeBrowsers, connect, enterCode, openBrowser, press, progress, ready, row, rows, status, upload, uploaded,
+  watchStatus,
 } from './lib/browser.js';
-import { MB, makeFile, sha256, tree, workspace } from './lib/files.js';
+import { data, MB, makeFile, sha256, tree, workspace } from './lib/files.js';
 import { startHost } from './lib/host.js';
+import * as local from './lib/local.js';
 import { Phone } from './lib/phone.js';
 import { startRelay } from './lib/relay.js';
 import { sleep, until } from './lib/wait.js';
@@ -16,7 +18,6 @@ after(closeBrowsers);
 
 const sent = '电脑已发完，请在浏览器的下载列表确认';
 
-// 只有比对这一部分。「比对中下载一首」要等直接存入做完
 test('TC-750-097 大量歌曲的比对', async (t) => {
   const work = await workspace(t);
   const count = 1000;
@@ -51,11 +52,96 @@ test('TC-750-097 大量歌曲的比对', async (t) => {
     { every: 10 });
   await page.mouse.wheel(0, 3000);
   await until('页面能滚动', () => page.evaluate(() => window.scrollY > 0), { timeout: 2000, every: 20 });
-  assert.ok(await page.locator('#compare-progress').textContent(), '滚动时比对已经结束，这次结果不算');
+  // 下载最后一首，这时还没比对到它。内容本地已经有了，所以不会再存一份
+  const last = await page.locator('#songs > li[data-state=comparing] .name').last().textContent();
+  await local.download(page, last);
+  await local.show(page, last, local.saved);
+  const at = await page.locator('#compare-progress').textContent();
+  assert.ok(at, '下载时比对已经结束，这次结果不算');
+  t.diagnostic(`「${last}」显示已下载时：${at}`);
   await until('全部显示已下载', async () => await page.locator('#songs > li[data-state=downloaded]').count() === count,
     { timeout: 180000, every: 250 });
   t.diagnostic(`${count} 首比对用了 ${((Date.now() - began) / 1000).toFixed(1)} 秒`);
+  assert.equal((await local.names(page)).length, count);
+  assert.equal(session.contents.length, 0);
   assert.deepEqual(session.errors, []);
+});
+
+// 本地要存 1 GB，临时的浏览器会话放不下，用磁盘上的浏览器数据
+async function startLocal(t, songs) {
+  const work = await workspace(t);
+  for (const make of songs) await make(work.music);
+  const host = await startHost(t, work);
+  const relay = await startRelay(t);
+  const session = await connect(t, host, { kind: 'chrome', relay, profile: path.join(work.base, 'profile') });
+  await local.pick(session.page);
+  const same = async (name) => assert.equal(await local.sha256(session.page, `${local.local}/${name}`),
+    await sha256(path.join(work.music, name)), `${name} 的内容不一致`);
+  return { work, relay, session, page: session.page, same };
+}
+
+test('TC-750-090、135 取消传输中的下载，再重新下载（直接存入）', async (t) => {
+  const G1 = '大文件1.flac';
+  const B2 = '新歌B.mp3';
+  const { relay, page, same } = await startLocal(t, [data.G1, data.B2]);
+  relay.downloadRate = 100e6;
+  const watch = watchStatus(page, 'songs', G1, 50);
+  await local.download(page, G1);
+  await local.download(page, B2);
+  await progress(page, 'songs', G1, 30);
+  assert.equal((await row(page, 'songs', B2)).status, '等待');
+  await press(page, 'songs', G1, 'cancel');
+  await local.show(page, G1, local.missing, 5000);
+  await local.show(page, B2, local.saved);
+  await until('没有残留', async () => (await local.names(page)).length === 1);
+  assert.deepEqual(await local.names(page), [B2]);
+  await same(B2);
+  await watch.stop();
+  assert.ok(watch.texts().every((s) => !s.startsWith('失败')), JSON.stringify(watch.texts()));
+  assert.equal(watch.texts().at(-1), local.missing);
+
+  relay.downloadRate = null;
+  await local.download(page, G1);
+  await local.show(page, G1, local.saved, 120000);
+  assert.deepEqual(await local.names(page), [G1, B2].sort());
+  await same(G1);
+});
+
+test('TC-750-098 断网后恢复（上传，和直接存入）', async (t) => {
+  const interrupted = '失败：传输中断，请检查网络，并确认电脑上的「网页传歌」已开启，再重试';
+  const [A, G1, G2, small] = ['测试歌A.mp3', '大文件1.flac', '大文件2.flac', '下载小.mp3'];
+  const { work, relay, page, same } = await startLocal(t, [(f) => makeFile(f, small, 5 * MB), data.G2]);
+  const files = [await data.B(work.client), await data.G1(work.client)];
+  await local.download(page, small);
+  await local.show(page, small, local.saved);
+  Object.assign(relay, { uploadRate: 60e6, downloadRate: 60e6 });
+  await upload(page, ...files);
+  await uploaded(page, A);
+  await local.download(page, G2);
+  await Promise.all([progress(page, 'uploads', G1, 30), progress(page, 'songs', G2, 30)]);
+  relay.cut();
+
+  await status(page, 'uploads', G1, interrupted, 15000);
+  await local.show(page, G2, interrupted, 15000);
+  assert.equal((await row(page, 'uploads', A)).status, '已上传完成');
+  assert.equal((await row(page, 'songs', small)).status, local.saved);
+  await until('没有残留', async () => (await local.names(page)).length === 1);
+
+  relay.restore();
+  await until('提示消失', () => page.locator('#message').isHidden(), { timeout: 60000 });
+  await sleep(12000);
+  assert.equal((await row(page, 'uploads', G1)).status, interrupted);
+  assert.equal((await row(page, 'songs', G2)).status, interrupted);
+  assert.equal((await row(page, 'songs', small)).status, local.saved);
+  assert.deepEqual(await tree(work.music), [G2, small, A].sort());
+
+  await press(page, 'uploads', G1, 'retry');
+  await press(page, 'songs', G2, 'retry');
+  await uploaded(page, G1, 120000);
+  await local.show(page, G2, local.saved, 120000);
+  assert.deepEqual(await local.names(page), [G2, small].sort());
+  await same(G2);
+  assert.equal(await sha256(path.join(work.music, G1)), await sha256(files[1]));
 });
 
 test('TC-750-119 3 台设备同时传', async (t) => {
@@ -110,21 +196,31 @@ test('TC-750-119 3 台设备同时传', async (t) => {
   }
 });
 
-// 只有上传：10 个会话各传 1 个。直接存入的下载要等做完
-test('TC-750-147 传输数超过上限（上传）', async (t) => {
+test('TC-750-147 传输数超过上限', async (t) => {
   const work = await workspace(t);
+  const numbers = [1, 2, 3, 4, 5];
+  for (const n of numbers) {
+    await makeFile(work.music, `下载${n}.flac`, 100 * MB);
+    await makeFile(work.client, `上传${n}.flac`, 100 * MB);
+  }
   const host = await startHost(t, work);
   const relay = await startRelay(t);
-  relay.uploadRate = 10e6;
-  const names = Array.from({ length: 10 }, (_, i) => `同时${i}.flac`);
+  Object.assign(relay, { uploadRate: 10e6, downloadRate: 10e6 });
   const pages = [];
-  for (const name of names) {
-    await makeFile(work.client, name, 100 * MB);
-    pages.push((await connect(t, host, { relay })).page);
+  for (const _ of numbers) {
+    const { page } = await connect(t, host, { relay, kind: 'chrome' });
+    await local.pick(page);
+    pages.push(page);
   }
-  await Promise.all(pages.map((page, i) => upload(page, path.join(work.client, names[i]))));
+  // 每个会话上传 1 个、直接存入 1 个
+  await Promise.all(pages.flatMap((page, i) => [
+    upload(page, path.join(work.client, `上传${i + 1}.flac`)),
+    local.download(page, `下载${i + 1}.flac`),
+  ]));
 
-  const texts = () => Promise.all(pages.map(async (page, i) => (await row(page, 'uploads', names[i]))?.status ?? ''));
+  const texts = async () => (await Promise.all(pages.flatMap((page, i) => [
+    row(page, 'uploads', `上传${i + 1}.flac`), row(page, 'songs', `下载${i + 1}.flac`),
+  ]))).map((r) => r?.status ?? '');
   await until('8 个在传、2 个等待', async () => {
     const now = await texts();
     return now.filter((s) => s.startsWith('传输中')).length === 8 && now.filter((s) => s === '等待').length === 2;
@@ -133,7 +229,11 @@ test('TC-750-147 传输数超过上限（上传）', async (t) => {
   await until('全部完成', async () => {
     const now = await texts();
     assert.ok(now.every((s) => !s.startsWith('失败')), JSON.stringify(now));
-    return now.every((s) => s === '已上传完成');
+    return now.every((s) => s === '已上传完成' || s === local.saved);
   }, { timeout: 120000, seen: texts });
-  for (const name of names) assert.equal(await sha256(path.join(work.music, name)), await sha256(path.join(work.client, name)));
+  for (const n of numbers) {
+    assert.equal(await sha256(path.join(work.music, `上传${n}.flac`)), await sha256(path.join(work.client, `上传${n}.flac`)));
+    assert.equal(await local.sha256(pages[n - 1], `${local.local}/下载${n}.flac`),
+      await sha256(path.join(work.music, `下载${n}.flac`)));
+  }
 });

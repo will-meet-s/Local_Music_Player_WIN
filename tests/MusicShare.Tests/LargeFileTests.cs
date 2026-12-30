@@ -142,7 +142,8 @@ public sealed class LargeFileTests : ServerFixture
 
             Assert.Single(replies, r => r.Contains("\"result\":\"saved\""));
             Assert.Equal(2, replies.Count(r => r.Contains("\"result\":\"exists\"")));
-            Assert.Equal(new[] { name }, Files());
+            // 状态先变，临时文件随后才删
+            await WaitUntil(() => Files().SequenceEqual(new[] { name }));
             Assert.True(data.AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(_music.Path, name))));
             File.Delete(Path.Combine(_music.Path, name));
         }

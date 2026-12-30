@@ -7,7 +7,8 @@ export default async function* (source) {
     // 分组和文件本身不算
     const single = data?.name?.startsWith('TC-750-');
     if (type === 'test:pass' && single) data.skip === undefined ? passed++ : skipped++;
-    if (type === 'test:fail' && (single || data.details.error?.failureType === 'testCodeFailure' && data.details.type !== 'suite')) {
+    // 分组、文件里有用例失败时不重复算；整个文件出错或超时要报出来，这时有的用例没有跑
+    if (type === 'test:fail' && data.details.error?.failureType !== 'subtestsFailed') {
       failed.push(data);
     }
     if (type === 'test:diagnostic' && /限速|用了|查了|毫秒/.test(data.message)) yield line('notice', '记录', data.message);
