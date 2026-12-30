@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MusicCore\MusicCore.csproj" />
+    <ProjectReference Include="..\MusicShare\MusicShare.csproj" />
   </ItemGroup>
 
   <ItemGroup>
