@@ -5,6 +5,9 @@ internal sealed class ManualTimeProvider : TimeProvider
 {
     private readonly List<ManualTimer> _timers = new();
     private TimeSpan _now = TimeSpan.Zero;
+    private readonly DateTimeOffset _start = DateTimeOffset.UtcNow;
+
+    public override DateTimeOffset GetUtcNow() => _start + _now;
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {

@@ -24,6 +24,16 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 用当前 Windows 用户的密钥加密证书私钥 -->
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 网页资源嵌在程序集里，名字固定为 web/文件名 -->
+    <EmbeddedResource Include="Web\*" LogicalName="web/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\MusicCore\MusicCore.csproj" />
   </ItemGroup>
 

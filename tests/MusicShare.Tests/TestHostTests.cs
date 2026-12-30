@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using MusicShare.TestHost;
 
@@ -20,16 +22,22 @@ public sealed class TestHostTests : IDisposable
     {
         var output = new StringWriter();
         var exitCode = await HostSession.RunAsync(args, new StringReader(string.Join('\n', commands)), output);
-        var lines = output.ToString()
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(l => JsonDocument.Parse(l).RootElement.Clone())
-            .ToArray();
-        return (exitCode, lines);
+        return (exitCode, Parse(output.ToString()));
     }
 
-    private string[] Args => new[] { "--data-dir", _data.Path, "--folder", _music.Path };
+    private static JsonElement[] Parse(string output) => output
+        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(l => JsonDocument.Parse(l).RootElement.Clone())
+        .ToArray();
 
-    private static string? State(JsonElement line) => line.GetProperty("state").GetString();
+    private string[] Args => new[] { "--data-dir", _data.Path, "--folder", _music.Path, "--loopback" };
+
+    private static string? Text(JsonElement line, string name) => line.GetProperty(name).GetString();
+
+    private static string? State(JsonElement line) => Text(line, "state");
+
+    private static string FirstUrl(JsonElement line) =>
+        line.GetProperty("addresses")[0].GetProperty("url").GetString()!;
 
     [Fact]
     public async Task Startup_TurnsOnAndAnnouncesItself()
@@ -38,10 +46,22 @@ public sealed class TestHostTests : IDisposable
 
         Assert.Equal(0, exitCode);
         Assert.Equal(Environment.ProcessId, lines[0].GetProperty("pid").GetInt32());
-        Assert.Equal(JsonValueKind.Null, lines[0].GetProperty("url").ValueKind);
+        Assert.Matches(@"^https://127\.0\.0\.1:\d+/$", Text(lines[0], "url"));
         Assert.Equal(JsonValueKind.Null, lines[0].GetProperty("code").ValueKind);
+        Assert.Equal("None", Text(lines[0], "error"));
         Assert.Equal("On", State(lines[1]));
         Assert.True(lines[1].GetProperty("folderAvailable").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Startup_WithMissingFolder_SaysWhy()
+    {
+        _music.Delete();
+
+        var (_, lines) = await Run(Args, "exit");
+
+        Assert.Equal("FolderMissing", Text(lines[0], "error"));
+        Assert.Equal(JsonValueKind.Null, lines[0].GetProperty("url").ValueKind);
     }
 
     [Fact]
@@ -52,21 +72,44 @@ public sealed class TestHostTests : IDisposable
         Assert.Equal(1 + 6, lines.Length);
         Assert.Equal("Off", State(lines[1]));
         Assert.Equal("On", State(lines[2]));
-        Assert.Equal("None", lines[2].GetProperty("error").GetString());
+        Assert.Equal("None", Text(lines[2], "error"));
         Assert.Equal("On", State(lines[3]));
-        Assert.Equal("unknown_command", lines[5].GetProperty("error").GetString());
+        Assert.Equal("unknown_command", Text(lines[5], "error"));
         Assert.Equal("Off", State(lines[6]));
     }
 
     [Fact]
-    public async Task Start_WithMissingFolder_ReportsFolderMissing()
+    public async Task Addresses_ReplacesTheShownAddress()
     {
-        _music.Delete();
+        // 地址变化有 1 秒的合并延迟，这里用真实时间等它
+        var output = new StringWriter();
+        var commands = new DelayedReader(TimeSpan.FromSeconds(2), "addresses 127.0.0.5/8", "snapshot", "exit");
 
-        var (_, lines) = await Run(Args, "start", "exit");
+        await HostSession.RunAsync(Args, commands, output);
 
-        Assert.Equal("FolderMissing", lines[1].GetProperty("error").GetString());
-        Assert.Equal("Off", State(lines[1]));
+        var lines = Parse(output.ToString());
+        Assert.StartsWith("https://127.0.0.5:", FirstUrl(lines[2]));
+    }
+
+    [Theory]
+    [InlineData("addresses 192.168.1.20/24")]
+    [InlineData("addresses 127.0.0.5")]
+    [InlineData("addresses 127.0.0.5/40")]
+    [InlineData("addresses nonsense/8")]
+    public async Task Addresses_AcceptsLoopbackOnly(string command)
+    {
+        var (_, lines) = await Run(Args, command, "exit");
+
+        Assert.Equal("bad_address", Text(lines[1], "error"));
+    }
+
+    [Fact]
+    public async Task LoopbackPrefix_IsTakenFromTheOptionalValue()
+    {
+        var (exitCode, lines) = await Run(Args.Append("29").ToArray(), "exit");
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("None", Text(lines[0], "error"));
     }
 
     [Fact]
@@ -87,6 +130,61 @@ public sealed class TestHostTests : IDisposable
         var (exitCode, lines) = await Run(args);
 
         Assert.Equal(2, exitCode);
-        Assert.Equal("bad_arguments", lines[0].GetProperty("error").GetString());
+        Assert.Equal("bad_arguments", Text(lines[0], "error"));
+    }
+
+    /// <summary>真的起一个进程：标准输入固定按 UTF-8 读，中文路径不随控制台代码页变。</summary>
+    [Fact]
+    public async Task RealProcess_ReadsChinesePathsAsUtf8()
+    {
+        var chinese = Path.Combine(_other.Path, "音乐 文件夹");
+        Directory.CreateDirectory(chinese);
+        var utf8 = new UTF8Encoding(false);
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            StandardOutputEncoding = utf8
+        };
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "MusicShare.TestHost.dll"));
+        foreach (var argument in Args) start.ArgumentList.Add(argument);
+
+        using var process = Process.Start(start)!;
+        await process.StandardInput.BaseStream.WriteAsync(utf8.GetBytes($"switch {chinese}\nexit\n"));
+        process.StandardInput.Close();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
+        await process.WaitForExitAsync(timeout.Token);
+
+        var lines = Parse(output);
+        Assert.Equal(0, process.ExitCode);
+        Assert.False(output.StartsWith('\uFEFF'));
+        Assert.True(lines[1].GetProperty("folderAvailable").GetBoolean());
+    }
+
+    /// <summary>读完第一条命令后停一会儿再给下一条。</summary>
+    private sealed class DelayedReader : TextReader
+    {
+        private readonly Queue<string> _lines;
+        private readonly TimeSpan _delay;
+        private bool _first = true;
+        private bool _delayed;
+
+        public DelayedReader(TimeSpan delay, params string[] lines)
+        {
+            _delay = delay;
+            _lines = new Queue<string>(lines);
+        }
+
+        public override async Task<string?> ReadLineAsync()
+        {
+            if (!_first && !_delayed)
+            {
+                _delayed = true;
+                await Task.Delay(_delay);
+            }
+            _first = false;
+            return _lines.TryDequeue(out var line) ? line : null;
+        }
     }
 }

@@ -10,6 +10,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- 本机在 Linux 上跑测试要关掉间接框架引用，用到 Kestrel 的工程得直接引用 -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\MusicShare\MusicShare.csproj" />
   </ItemGroup>
 

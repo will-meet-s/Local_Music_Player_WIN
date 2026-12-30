@@ -2,8 +2,36 @@ namespace MusicShare.Tests;
 
 public sealed class ShareTextsTests
 {
-    private static ShareSnapshot Snapshot(ShareState state, bool folderAvailable) =>
-        new(state, null, Array.Empty<ShareAddress>(), folderAvailable, 0);
+    private static ShareSnapshot Snapshot(ShareState state, bool folderAvailable, bool hasAddress = true) =>
+        new(state, null,
+            hasAddress ? new[] { new ShareAddress("WLAN", "https://192.168.1.20:48760/") } : Array.Empty<ShareAddress>(),
+            folderAvailable, 0);
+
+    private const string NoLan = "没有可用的局域网，请连接 Wi-Fi 或网线";
+
+    [Fact]
+    public void ForSnapshot_NoLanWhileOn_SaysWhatToDo() =>
+        Assert.Equal(NoLan, ShareTexts.ForSnapshot(Snapshot(ShareState.On, true, hasAddress: false)));
+
+    [Fact]
+    public void ForSnapshot_BothProblems_AreBothListed()
+    {
+        var text = ShareTexts.ForSnapshot(Snapshot(ShareState.On, false, hasAddress: false))!;
+
+        Assert.Contains(NoLan, text);
+        Assert.Contains("音乐文件夹不可用", text);
+    }
+
+    [Fact]
+    public void AddressNotes_MatchTheDesignWording()
+    {
+        Assert.Equal("首次打开会提示连接不安全，这是正常的，选继续访问即可。手机夸克重新打开后可能会再提示一次。" +
+                     "电脑：点『高级』，再点『继续前往』。iPhone：点『显示详细信息』，再点『访问此网站』。",
+            ShareTexts.CertificateNote);
+        Assert.Equal("其他设备打不开时，请在 Windows 防火墙中允许本软件", ShareTexts.FirewallNote);
+        Assert.Equal("WLAN：https://192.168.1.20:48760/",
+            ShareTexts.AddressLine(new ShareAddress("WLAN", "https://192.168.1.20:48760/")));
+    }
 
     [Fact]
     public void ForStartError_EveryError_HasItsOwnChineseTextWithoutErrorCodes()

@@ -11,5 +11,16 @@
         <TextBlock x:Name="ProblemText" TextWrapping="Wrap" Visibility="Collapsed"
                    Foreground="{StaticResource SecondaryTextBrush}" />
         <Button x:Name="ShareToggle" Click="OnToggleClick" />
+
+        <!-- 有可用的局域网地址时才显示 -->
+        <StackPanel x:Name="AccessSection" Spacing="8" Visibility="Collapsed">
+            <Border Height="1" Background="{StaticResource SeparatorBrush}" />
+            <!-- 可以选中复制 -->
+            <TextBlock x:Name="AddressText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            <TextBlock x:Name="CertificateText" TextWrapping="Wrap" FontSize="11"
+                       Foreground="{StaticResource SecondaryTextBrush}" />
+            <TextBlock x:Name="FirewallText" TextWrapping="Wrap" FontSize="11"
+                       Foreground="{StaticResource SecondaryTextBrush}" />
+        </StackPanel>
     </StackPanel>
 </UserControl>

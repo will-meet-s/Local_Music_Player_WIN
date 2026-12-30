@@ -1,3 +1,6 @@
+using System.Security.Cryptography.X509Certificates;
+using MusicShare.Net;
+
 namespace MusicShare;
 
 public enum ShareState { Off, Starting, On, Stopping }
@@ -14,30 +17,35 @@ public sealed record ShareSnapshot(ShareState State, string? AccessCode,
 /// </summary>
 public sealed class ShareService : IAsyncDisposable
 {
-    private static readonly TimeSpan FolderCheckInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(5);
+
+    // 换一次网络系统会连着通知好几次，等它稳定下来再读
+    private static readonly TimeSpan AddressSettleDelay = TimeSpan.FromSeconds(1);
 
     private static readonly ShareSnapshot OffSnapshot =
         new(ShareState.Off, null, Array.Empty<ShareAddress>(), false, 0);
 
-    private readonly TimeProvider _time;
+    private readonly ShareEnvironment _environment;
 
     // StartAsync、StopAsync、SwitchFolderAsync 串行执行，连点开关时后一次等前一次做完
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    // 保护下面三个字段：定时检查在线程池上跑，不走 _gate
+    // 保护 _snapshot 和 _session。定时器和地址变化在线程池上跑，不走 _gate
     private readonly object _sync = new();
-    private ShareSnapshot _snapshot = OffSnapshot;
-    private string _folder = "";
-    private ITimer? _folderTimer;
 
+    // 读网卡和应用结果整体串行，免得先读到的旧结果盖掉后读到的新结果
+    private readonly object _refresh = new();
+
+    private ShareSnapshot _snapshot = OffSnapshot;
+    private Session? _session;
     private bool _disposed;
 
     /// <summary>接 crash.log。内容里不放访问码、令牌和文件名（设计 5.5）。</summary>
     public Action<string, Exception?>? Diagnostic;
 
-    public ShareService() : this(TimeProvider.System) { }
+    public ShareService() : this(new ShareEnvironment()) { }
 
-    internal ShareService(TimeProvider time) => _time = time;
+    internal ShareService(ShareEnvironment environment) => _environment = environment;
 
     public ShareSnapshot Snapshot
     {
@@ -55,27 +63,70 @@ public sealed class ShareService : IAsyncDisposable
             if (_disposed) return ShareStartError.Unknown;
             if (Snapshot.State == ShareState.On) return ShareStartError.None;
 
-            // 移动硬盘、网络盘上的检查可能很慢，不能占着界面线程
-            if (!await FolderExistsAsync(folder).ConfigureAwait(false)) return ShareStartError.FolderMissing;
-
-            Publish(OffSnapshot with { State = ShareState.Starting });
-            lock (_sync)
-            {
-                _folder = Normalize(folder);
-                _folderTimer = _time.CreateTimer(_ => CheckFolder(), null,
-                    FolderCheckInterval, Timeout.InfiniteTimeSpan);
-            }
-            Publish(OffSnapshot with { State = ShareState.On, FolderAvailable = true });
-            Report("开启");
-            return ShareStartError.None;
+            // 先进入 Starting 再检查：网络盘响应慢时，面板上看得出正在开启
+            Update(_ => OffSnapshot with { State = ShareState.Starting });
+            var error = await TurnOnAsync(folder).ConfigureAwait(false);
+            if (error != ShareStartError.None) Update(_ => OffSnapshot);
+            return error;
         }
         catch (Exception e)
         {
             Report("开启失败", e);
-            Release();
+            await ReleaseAsync().ConfigureAwait(false);
             return ShareStartError.Unknown;
         }
         finally { _gate.Release(); }
+    }
+
+    private async Task<ShareStartError> TurnOnAsync(string folder)
+    {
+        // 移动硬盘、网络盘上的检查可能很慢，不能占着界面线程
+        if (!await FolderExistsAsync(folder).ConfigureAwait(false)) return ShareStartError.FolderMissing;
+
+        X509Certificate2 certificate;
+        try
+        {
+            certificate = await Task.Run(() => ShareCertificate.LoadOrCreate(
+                _environment.DataDirectory, _environment.Protector, _environment.Time)).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Report("证书处理失败", e);
+            return ShareStartError.CertificateFailed;
+        }
+
+        Session? session = null;
+        try
+        {
+            var connections = new ConnectionGate(_environment.Time, message => Report(message));
+            connections.Update(_environment.Addresses.GetAddresses());
+
+            var server = await ShareServer.StartAsync(_environment.FirstPort, _environment.Bind,
+                certificate, connections, Report).ConfigureAwait(false);
+            if (server is null) return ShareStartError.PortUnavailable;
+
+            session = new Session(Normalize(folder), server, connections, certificate);
+        }
+        finally
+        {
+            if (session is null) certificate.Dispose();
+        }
+
+        session.CheckTimer = _environment.Time.CreateTimer(_ => Check(), null, CheckInterval, Timeout.InfiniteTimeSpan);
+        session.AddressTimer = _environment.Time.CreateTimer(_ => ApplyAddressChange(), null,
+            Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        lock (_sync) _session = session;
+        _environment.Addresses.Changed += OnAddressesChanged;
+
+        Update(_ => OffSnapshot with
+        {
+            State = ShareState.On,
+            FolderAvailable = true,
+            Addresses = Describe(session.Connections.Shown, session.Server.Port)
+        });
+        Report("开启");
+        Report($"端口 {session.Server.Port}");
+        return ShareStartError.None;
     }
 
     public async Task StopAsync()
@@ -85,8 +136,8 @@ public sealed class ShareService : IAsyncDisposable
         {
             if (Snapshot.State == ShareState.Off) return;
 
-            Publish(Snapshot with { State = ShareState.Stopping });
-            Release();
+            Update(s => s with { State = ShareState.Stopping });
+            await ReleaseAsync().ConfigureAwait(false);
             Report("关闭");
         }
         finally { _gate.Release(); }
@@ -98,23 +149,17 @@ public sealed class ShareService : IAsyncDisposable
         try
         {
             // 关闭状态下没有要切换的东西，下次开启时由 StartAsync 传入当前文件夹
-            if (Snapshot.State != ShareState.On) return;
+            Session? session;
+            lock (_sync) session = _session;
+            if (session is null) return;
 
             var next = Normalize(folder);
             // Windows 路径不区分大小写；重选同一个文件夹不能打断传输（设计 4.8）
-            lock (_sync)
-            {
-                if (string.Equals(next, _folder, StringComparison.OrdinalIgnoreCase)) return;
-            }
+            if (string.Equals(next, session.Folder, StringComparison.OrdinalIgnoreCase)) return;
 
             var available = await FolderExistsAsync(next).ConfigureAwait(false);
-            ShareSnapshot updated;
-            lock (_sync)
-            {
-                _folder = next;
-                updated = _snapshot with { FolderAvailable = available };
-            }
-            Publish(updated);
+            lock (_sync) session.Folder = next;
+            Update(s => s with { FolderAvailable = available });
             Report("切换文件夹");
         }
         finally { _gate.Release(); }
@@ -132,47 +177,117 @@ public sealed class ShareService : IAsyncDisposable
     private static string Normalize(string folder) =>
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
 
-    private void Release()
+    private static IReadOnlyList<ShareAddress> Describe(IReadOnlyList<LanAddress> addresses, int port) =>
+        addresses.Select(a => new ShareAddress(a.NetworkName, $"https://{a.Address}:{port}/")).ToArray();
+
+    private async Task ReleaseAsync()
     {
+        Session? session;
         lock (_sync)
         {
-            _folderTimer?.Dispose();
-            _folderTimer = null;
-            _folder = "";
+            session = _session;
+            _session = null;
         }
-        Publish(OffSnapshot);
-    }
-
-    /// <summary>文件夹不可用时功能保持开启，恢复后不用重新开启（FR-013、设计 4.8）。</summary>
-    private void CheckFolder()
-    {
-        string folder;
-        lock (_sync) folder = _folder;
-
-        var available = Directory.Exists(folder);
-
-        var changed = false;
-        lock (_sync)
+        if (session is not null)
         {
-            // 检查期间可能已经关闭或换了文件夹，这时结果作废
-            if (_folderTimer is null) return;
-            if (folder == _folder && _snapshot.State == ShareState.On && available != _snapshot.FolderAvailable)
+            _environment.Addresses.Changed -= OnAddressesChanged;
+            session.CheckTimer?.Dispose();
+            session.AddressTimer?.Dispose();
+            try
             {
-                _snapshot = _snapshot with { FolderAvailable = available };
-                changed = true;
+                await session.Server.DisposeAsync().ConfigureAwait(false);
             }
-            // 一次性定时器，做完再排下一次，慢盘上不会叠在一起
-            _folderTimer.Change(FolderCheckInterval, Timeout.InfiniteTimeSpan);
+            catch (Exception e)
+            {
+                Report("停止服务出错", e);
+            }
+            session.Certificate.Dispose();
         }
-        if (changed) RaiseChanged();
+        Update(_ => OffSnapshot);
     }
 
-    private void Publish(ShareSnapshot snapshot)
+    /// <summary>每 5 秒一次：核对网卡（防止漏掉系统通知），再看文件夹还在不在。</summary>
+    private void Check()
+    {
+        RefreshAddresses();
+
+        Session? session;
+        string folder;
+        lock (_sync)
+        {
+            session = _session;
+            folder = session?.Folder ?? "";
+        }
+        if (session is null) return;
+
+        // 文件夹不可用时功能保持开启，恢复后不用重新开启（FR-013、设计 4.8）
+        var available = Directory.Exists(folder);
+        // 检查期间可能已经关闭或换了文件夹，这时结果作废
+        Update(s => _session == session && session.Folder == folder ? s with { FolderAvailable = available } : s);
+
+        // 一次性定时器，做完再排下一次，慢盘上不会叠在一起
+        lock (_sync)
+        {
+            if (_session == session) session.CheckTimer?.Change(CheckInterval, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void OnAddressesChanged()
     {
         lock (_sync)
         {
-            if (snapshot == _snapshot) return;
-            _snapshot = snapshot;
+            // 已经排上了就不重排，否则通知不断时永远等不到
+            if (_session is not { AddressPending: false } session) return;
+            session.AddressPending = true;
+            session.AddressTimer?.Change(AddressSettleDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void ApplyAddressChange()
+    {
+        lock (_sync)
+        {
+            if (_session is { } session) session.AddressPending = false;
+        }
+        RefreshAddresses();
+    }
+
+    private void RefreshAddresses()
+    {
+        lock (_refresh)
+        {
+            Session? session;
+            lock (_sync) session = _session;
+            if (session is null) return;
+
+            IReadOnlyList<LanAddress> addresses;
+            try
+            {
+                addresses = _environment.Addresses.GetAddresses();
+            }
+            catch (Exception e)
+            {
+                // 在定时器线程上，抛出去会让整个程序退出
+                Report("读取网卡失败", e);
+                return;
+            }
+            if (addresses.SequenceEqual(session.Connections.Shown)) return;
+
+            session.Connections.Update(addresses);
+            Update(s => _session == session
+                ? s with { Addresses = Describe(addresses, session.Server.Port) }
+                : s);
+        }
+    }
+
+    /// <summary>读取、修改、写回在同一次加锁里完成，别的线程的更新不会被旧值盖掉。</summary>
+    private void Update(Func<ShareSnapshot, ShareSnapshot> change)
+    {
+        lock (_sync)
+        {
+            var next = change(_snapshot);
+            if (next == _snapshot) return;
+            _snapshot = next;
         }
         RaiseChanged();
     }
@@ -191,4 +306,24 @@ public sealed class ShareService : IAsyncDisposable
     }
 
     private void Report(string message, Exception? error = null) => Diagnostic?.Invoke(message, error);
+
+    /// <summary>一次开启期间持有的资源。</summary>
+    private sealed class Session
+    {
+        public Session(string folder, ShareServer server, ConnectionGate connections, X509Certificate2 certificate)
+        {
+            Folder = folder;
+            Server = server;
+            Connections = connections;
+            Certificate = certificate;
+        }
+
+        public string Folder { get; set; }
+        public ShareServer Server { get; }
+        public ConnectionGate Connections { get; }
+        public X509Certificate2 Certificate { get; }
+        public ITimer? CheckTimer { get; set; }
+        public ITimer? AddressTimer { get; set; }
+        public bool AddressPending { get; set; }
+    }
 }

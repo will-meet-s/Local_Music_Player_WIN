@@ -12,6 +12,8 @@ public sealed partial class SharePanel : UserControl
     {
         InitializeComponent();
         TitleText.Text = ShareTexts.Title;
+        CertificateText.Text = ShareTexts.CertificateNote;
+        FirewallText.Text = ShareTexts.FirewallNote;
 
         // 面板只创建一次、和主窗口同寿命，不需要退订。Changed 在任意线程触发
         App.Share.Changed += () => DispatcherQueue.TryEnqueue(Render);
@@ -40,5 +42,9 @@ public sealed partial class SharePanel : UserControl
         var problem = ShareTexts.ForSnapshot(snapshot) ?? _startError;
         ProblemText.Text = problem ?? "";
         ProblemText.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
+
+        var showAccess = snapshot.State == ShareState.On && snapshot.Addresses.Count > 0;
+        AddressText.Text = string.Join('\n', snapshot.Addresses.Select(ShareTexts.AddressLine));
+        AccessSection.Visibility = showAccess ? Visibility.Visible : Visibility.Collapsed;
     }
 }

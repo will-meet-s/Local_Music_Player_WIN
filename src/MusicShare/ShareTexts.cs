@@ -8,6 +8,12 @@ public static class ShareTexts
     public const string ChooseFolderButton = "选择文件夹";
     public const string CancelButton = "取消";
     public const string SwitchFolderButton = "切换";
+    public const string CertificateNote =
+        "首次打开会提示连接不安全，这是正常的，选继续访问即可。手机夸克重新打开后可能会再提示一次。" +
+        "电脑：点『高级』，再点『继续前往』。iPhone：点『显示详细信息』，再点『访问此网站』。";
+    public const string FirewallNote = "其他设备打不开时，请在 Windows 防火墙中允许本软件";
+
+    public static string AddressLine(ShareAddress address) => $"{address.NetworkName}：{address.Url}";
 
     public static string ButtonLabel(ShareState state) => $"{Title} · {(state == ShareState.On ? "开" : "关")}";
 
@@ -32,10 +38,15 @@ public static class ShareTexts
     };
 
     /// <summary>开启期间需要用户处理的问题；正常时为 null。</summary>
-    public static string? ForSnapshot(ShareSnapshot snapshot) =>
-        snapshot is { State: ShareState.On, FolderAvailable: false }
-            ? "音乐文件夹不可用，请重新接好硬盘或另选文件夹"
-            : null;
+    public static string? ForSnapshot(ShareSnapshot snapshot)
+    {
+        if (snapshot.State != ShareState.On) return null;
+
+        var problems = new List<string>(2);
+        if (!snapshot.FolderAvailable) problems.Add("音乐文件夹不可用，请重新接好硬盘或另选文件夹");
+        if (snapshot.Addresses.Count == 0) problems.Add("没有可用的局域网，请连接 Wi-Fi 或网线");
+        return problems.Count == 0 ? null : string.Join('\n', problems);
+    }
 
     public static string SwitchFolderConfirm(int activeTransfers) => $"正在传输 {activeTransfers} 个文件，切换会中断";
 }

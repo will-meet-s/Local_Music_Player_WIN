@@ -6,13 +6,21 @@ public sealed class ShareServiceTests : IDisposable
 
     private readonly TempFolder _music = new();
     private readonly TempFolder _other = new();
+    private readonly TempFolder _data = new();
     private readonly ManualTimeProvider _time = new();
     private readonly ShareService _service;
     private readonly List<ShareSnapshot> _changes = new();
 
     public ShareServiceTests()
     {
-        _service = new ShareService(_time);
+        _service = new ShareService(new ShareEnvironment
+        {
+            Time = _time,
+            DataDirectory = _data.Path,
+            Addresses = new FakeAddresses(FakeAddresses.Loopback()),
+            Protector = new FlipProtector(),
+            FirstPort = Ports.Free()
+        });
         _service.Changed += () => _changes.Add(_service.Snapshot);
     }
 
@@ -21,6 +29,7 @@ public sealed class ShareServiceTests : IDisposable
         _service.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _music.Dispose();
         _other.Dispose();
+        _data.Dispose();
     }
 
     private IEnumerable<ShareState> ChangedStates => _changes.Select(c => c.State);
@@ -46,7 +55,8 @@ public sealed class ShareServiceTests : IDisposable
 
         Assert.Equal(ShareStartError.FolderMissing, error);
         Assert.Equal(ShareState.Off, _service.Snapshot.State);
-        Assert.Empty(_changes);
+        // 先进入 Starting 再检查：网络盘响应慢时面板上看得出正在开启
+        Assert.Equal(new[] { ShareState.Starting, ShareState.Off }, ChangedStates);
     }
 
     [Fact]

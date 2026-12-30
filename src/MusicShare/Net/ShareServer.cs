@@ -1,0 +1,174 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace MusicShare.Net;
+
+/// <summary>Kestrel https 服务：监听、来源过滤、安全响应头和固定清单的网页资源。</summary>
+internal sealed class ShareServer : IAsyncDisposable
+{
+    private const int PortsToTry = 10;
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
+
+    private const string ContentSecurityPolicy =
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; " +
+        "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+    /// <summary>只认这张清单上的路径，不按请求路径读磁盘。</summary>
+    private static readonly (string Path, string Resource, string ContentType)[] Assets =
+    {
+        ("/", "web/index.html", "text/html; charset=utf-8"),
+        ("/app.css", "web/app.css", "text/css; charset=utf-8")
+    };
+
+    private readonly WebApplication _app;
+
+    private ShareServer(WebApplication app, int port)
+    {
+        _app = app;
+        Port = port;
+    }
+
+    public int Port { get; }
+
+    /// <summary>
+    /// 从 <paramref name="firstPort"/> 起依次试 10 个，都不行由系统分配。每次开启都从头试，地址才能保持不变。
+    /// </summary>
+    /// <returns>没有任何端口可用时为 null。</returns>
+    public static async Task<ShareServer?> StartAsync(int firstPort, Func<WebApplication, int, Task> bind,
+        X509Certificate2 certificate, ConnectionGate gate, Action<string, Exception?> report)
+    {
+        foreach (var port in Enumerable.Range(firstPort, PortsToTry).Append(0))
+        {
+            // 启动失败的实例不能再用，每次重新建
+            var app = Build(port, certificate, gate, report);
+            try
+            {
+                await bind(app, port).ConfigureAwait(false);
+                return new ShareServer(app, port != 0 ? port : BoundPort(app));
+            }
+            catch (Exception e) when (IsPortRefused(e))
+            {
+                await app.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                await app.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>被别的程序占用（10048）或被系统保留（10013）。</summary>
+    private static bool IsPortRefused(Exception? error)
+    {
+        for (; error is not null; error = error.InnerException)
+        {
+            if (error is AddressInUseException) return true;
+            if (error is SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse or SocketError.AccessDenied })
+                return true;
+        }
+        return false;
+    }
+
+    private static int BoundPort(WebApplication app) =>
+        new Uri(app.Urls.First().Replace("0.0.0.0", "127.0.0.1")).Port;
+
+    private static WebApplication Build(int port, X509Certificate2 certificate, ConnectionGate gate,
+        Action<string, Exception?> report)
+    {
+        // 空的构建器：不读环境变量和配置文件，不往任何地方写日志（日志里可能带文件名）
+        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
+        builder.Services.AddRoutingCore();
+        builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel =>
+        {
+            kestrel.AddServerHeader = false;
+            kestrel.Limits.MaxRequestBodySize = 64 * 1024;
+            kestrel.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(15);
+            kestrel.Limits.MaxConcurrentConnections = 100;
+            // 最低速率限制关掉，超时由各个接口自己控制（设计 4.9）
+            kestrel.Limits.MinRequestBodyDataRate = null;
+            kestrel.Limits.MinResponseDataRate = null;
+
+            // 只监听 IPv4
+            kestrel.Listen(IPAddress.Any, port, listen =>
+            {
+                listen.Protocols = HttpProtocols.Http1;
+                // 必须在 UseHttps 之前：没通过的来源连握手都做不了
+                listen.Use(next => connection => gate.RunAsync(connection, next));
+                listen.UseHttps(certificate);
+            });
+        });
+
+        var app = builder.Build();
+        app.Use(async (context, next) =>
+        {
+            var headers = context.Response.Headers;
+            headers["Content-Security-Policy"] = ContentSecurityPolicy;
+            headers["X-Content-Type-Options"] = "nosniff";
+            headers["Referrer-Policy"] = "no-referrer";
+
+            if (!gate.IsShownHost(context.Request.Host.Value ?? "", context.Connection.LocalPort))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                context.Response.ContentType = "application/json";
+                await context.Response.WriteAsync("{\"error\":\"bad_origin\"}");
+                return;
+            }
+
+            try
+            {
+                await next(context);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                report("请求处理出错", e);
+                if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+            }
+        });
+
+        foreach (var (path, resource, contentType) in Assets)
+        {
+            var bytes = ReadResource(resource);
+            app.MapGet(path, (RequestDelegate)(context =>
+            {
+                context.Response.ContentType = contentType;
+                context.Response.ContentLength = bytes.Length;
+                return context.Response.Body.WriteAsync(bytes).AsTask();
+            }));
+        }
+
+        return app;
+    }
+
+    private static byte[] ReadResource(string name)
+    {
+        using var stream = typeof(ShareServer).Assembly.GetManifestResourceStream(name)
+                           ?? throw new InvalidOperationException($"缺少嵌入资源 {name}");
+        var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        return copy.ToArray();
+    }
+
+    /// <summary>停止接受新连接，2 秒后还没结束的强制断开。</summary>
+    public async ValueTask DisposeAsync()
+    {
+        using var timeout = new CancellationTokenSource(StopTimeout);
+        try
+        {
+            await _app.StopAsync(timeout.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            await _app.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+}

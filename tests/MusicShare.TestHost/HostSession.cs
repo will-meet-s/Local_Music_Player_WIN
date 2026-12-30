@@ -4,7 +4,6 @@ namespace MusicShare.TestHost;
 
 /// <summary>
 /// 命令行宿主的全部行为（MPC-750 设计 7.4）。从标准输入读命令，每条返回一行 JSON。
-/// <c>--loopback</c> 和 <c>addresses</c> 随 T-003 的地址功能加入。
 /// </summary>
 public static class HostSession
 {
@@ -13,7 +12,7 @@ public static class HostSession
     /// <returns>进程退出码：0 正常，2 参数错误。</returns>
     public static async Task<int> RunAsync(string[] args, TextReader input, TextWriter output)
     {
-        if (!TryParse(args, out var dataDir, out var folder))
+        if (!TryParse(args, out var dataDir, out var folder, out var loopbackPrefix))
         {
             Write(output, new { error = "bad_arguments" });
             return 2;
@@ -23,16 +22,27 @@ public static class HostSession
         var log = Path.Combine(dataDir, "share.log");
         var logLock = new object();
 
-        await using var service = new ShareService();
+        var environment = new ShareEnvironment { DataDirectory = dataDir };
+        var loopback = loopbackPrefix is { } prefix ? new LoopbackAddresses(prefix) : null;
+        if (loopback is not null) environment.Addresses = loopback;
+        if (!OperatingSystem.IsWindows()) environment.Protector = new UnprotectedOnNonWindows();
+
+        await using var service = new ShareService(environment);
         service.Diagnostic = (message, error) =>
         {
             var line = error is null ? message : $"{message}: {error.GetType().Name}";
             lock (logLock) File.AppendAllText(log, line + Environment.NewLine);
         };
 
-        await service.StartAsync(folder);
+        var started = await service.StartAsync(folder);
         var address = service.Snapshot.Addresses.Count > 0 ? service.Snapshot.Addresses[0].Url : null;
-        Write(output, new { pid = Environment.ProcessId, url = address, code = service.Snapshot.AccessCode });
+        Write(output, new
+        {
+            pid = Environment.ProcessId,
+            url = address,
+            code = service.Snapshot.AccessCode,
+            error = started.ToString()
+        });
 
         while (await input.ReadLineAsync() is { } command)
         {
@@ -51,6 +61,14 @@ public static class HostSession
                     await service.SwitchFolderAsync(folder);
                     break;
                 case "snapshot":
+                    break;
+                // 只有 --loopback 时能换地址；和真实的地址变化走同一套处理
+                case "addresses" when parts.Length == 2:
+                    if (loopback?.TrySet(parts[1]) != true)
+                    {
+                        Write(output, new { error = "bad_address" });
+                        continue;
+                    }
                     break;
                 case "exit":
                     await service.StopAsync();
@@ -76,15 +94,29 @@ public static class HostSession
         addresses = s.Addresses
     };
 
-    private static bool TryParse(string[] args, out string dataDir, out string folder)
+    private static bool TryParse(string[] args, out string dataDir, out string folder, out int? loopbackPrefix)
     {
         dataDir = "";
         folder = "";
-        for (var i = 0; i < args.Length; i += 2)
+        loopbackPrefix = null;
+        for (var i = 0; i < args.Length; i++)
         {
+            var name = args[i];
+            if (name == "--loopback")
+            {
+                // 掩码位数可以省略，默认 8
+                loopbackPrefix = 8;
+                if (i + 1 < args.Length && LoopbackAddresses.TryParsePrefix(args[i + 1], out var prefix))
+                {
+                    loopbackPrefix = prefix;
+                    i++;
+                }
+                continue;
+            }
+
             if (i + 1 >= args.Length) return false;
-            if (args[i] == "--data-dir") dataDir = args[i + 1];
-            else if (args[i] == "--folder") folder = args[i + 1];
+            if (name == "--data-dir") dataDir = args[++i];
+            else if (name == "--folder") folder = args[++i];
             else return false;
         }
         return dataDir.Length > 0;
