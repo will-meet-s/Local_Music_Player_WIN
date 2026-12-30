@@ -82,14 +82,17 @@ public sealed class TestHostTests : IDisposable
     [Fact]
     public async Task Addresses_ReplacesTheShownAddress()
     {
-        // 地址变化有 1 秒的合并延迟，这里用真实时间等它
+        // 地址变化有 1 秒的合并延迟，机器忙时还要更久：反复问到换过来为止
         var output = new StringWriter();
-        var commands = new DelayedReader(TimeSpan.FromSeconds(2), "addresses 127.0.0.5/8", "snapshot", "exit");
+        var commands = new SnapshotUntil(output, "addresses 127.0.0.5/8",
+            line => line.GetProperty("addresses").GetArrayLength() > 0 &&
+                FirstUrl(line).StartsWith("https://127.0.0.5:"),
+            TimeSpan.FromSeconds(10));
 
         await HostSession.RunAsync(Args, commands, output);
 
-        var lines = Parse(output.ToString());
-        Assert.StartsWith("https://127.0.0.5:", FirstUrl(lines[2]));
+        // 最后一行是 exit 的回应，已经关闭，没有地址
+        Assert.StartsWith("https://127.0.0.5:", FirstUrl(Parse(output.ToString())[^2]));
     }
 
     [Theory]
@@ -163,29 +166,22 @@ public sealed class TestHostTests : IDisposable
         Assert.True(lines[1].GetProperty("folderAvailable").GetBoolean());
     }
 
-    /// <summary>读完第一条命令后停一会儿再给下一条。</summary>
-    private sealed class DelayedReader : TextReader
+    /// <summary>给出第一条命令后反复读 snapshot，直到回应符合条件或超时，再退出。</summary>
+    private sealed class SnapshotUntil(StringWriter output, string command, Func<JsonElement, bool> done,
+        TimeSpan limit) : TextReader
     {
-        private readonly Queue<string> _lines;
-        private readonly TimeSpan _delay;
-        private bool _first = true;
-        private bool _delayed;
-
-        public DelayedReader(TimeSpan delay, params string[] lines)
-        {
-            _delay = delay;
-            _lines = new Queue<string>(lines);
-        }
+        private readonly Stopwatch _clock = new();
 
         public override async Task<string?> ReadLineAsync()
         {
-            if (!_first && !_delayed)
+            if (!_clock.IsRunning)
             {
-                _delayed = true;
-                await Task.Delay(_delay);
+                _clock.Start();
+                return command;
             }
-            _first = false;
-            return _lines.TryDequeue(out var line) ? line : null;
+            if (done(Parse(output.ToString())[^1]) || _clock.Elapsed > limit) return "exit";
+            await Task.Delay(100);
+            return "snapshot";
         }
     }
 }
