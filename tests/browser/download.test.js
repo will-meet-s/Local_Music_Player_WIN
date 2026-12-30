@@ -338,8 +338,9 @@ describe('浏览器自己下载', { concurrency: process.env.CI ? 2 : 3 }, () =>
     }
     await until('电脑恢复音乐文件夹', async () => (await phone.take(third)).status === 200, { timeout: 30000, every: 1000 });
     await show(page, G1, sent, 15000);
-    // 网页要先知道文件夹恢复了，刷新前等 10 秒
+    // 网页要先知道文件夹恢复了，刷新前等 10 秒。下载记录要等电脑算完哈希才写
     await sleep(10000);
+    await recorded(page, GB);
     await page.reload();
     await ready(page);
     await show(page, G1, '下载过', 30000);

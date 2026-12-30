@@ -118,18 +118,22 @@ export async function connect(t, host, options) {
   return session;
 }
 
+// 等电脑算文件哈希的时限。计算在 Windows 上是后台优先级，构建机忙时 1 GB 可能要半分钟以上；网页自己允许 5 分钟
+export const hashing = 120000;
+
 // 歌曲列表取到、下载记录核对完
 export async function ready(page) {
   await until('歌曲列表核对完', () => page.evaluate(() => {
     if (document.getElementById('connected').hidden || !window.wmpListed) return false;
     const own = !document.getElementById('own-download').hidden;
     return !own || !document.getElementById('select-all').textContent.startsWith('正在核对');
-  }));
+  }), { timeout: hashing, seen: () => page.locator('#message, #select-all, #songs-message').allTextContents() });
 }
 
-// 显示「电脑已发完」以后网页才写下载记录，写完会删掉 pending 里的这一条。马上刷新会打断它
-export async function recorded(page) {
-  const left = () => page.evaluate(() => new Promise((resolve, reject) => {
+// 显示「电脑已发完」以后网页才写下载记录，写完会删掉 pending 里的这一条。马上刷新会打断它。
+// 给了 size 就只等这个大小的
+export async function recorded(page, size) {
+  const left = async () => (await page.evaluate(() => new Promise((resolve, reject) => {
     const request = indexedDB.open('wmp');
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
@@ -140,8 +144,8 @@ export async function recorded(page) {
       pending.onerror = () => reject(pending.error);
       db.close();
     };
-  }));
-  await until('下载记录写完', async () => (await left()).length === 0, { seen: left });
+  }))).filter((value) => size === undefined || value.size === size);
+  await until('下载记录写完', async () => (await left()).length === 0, { timeout: hashing, seen: left });
 }
 
 export async function closeBrowsers() {
@@ -192,8 +196,8 @@ export function upload(page, ...files) {
 
 export const uploaded = (page, name, timeout) => status(page, 'uploads', name, '已上传完成', timeout);
 
-// 上传进度到了这个百分比
-export function progress(page, list, name, percent, timeout = 60000) {
+// 上传进度到了这个百分比。电脑上有同样大小的歌时，要先算完哈希才开始传
+export function progress(page, list, name, percent, timeout = hashing) {
   return until(`「${name}」传到 ${percent}%`, async () => {
     const found = /^传输中 (\d+)%$/.exec((await row(page, list, name))?.status ?? '');
     return found && Number(found[1]) >= percent;

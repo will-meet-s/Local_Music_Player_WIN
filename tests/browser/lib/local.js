@@ -1,7 +1,7 @@
 // 直接存入：选本地文件夹，查看里面的文件。用浏览器的私有存储代替真的文件夹（选择框自动化点不了）。
 // 路径都从私有存储的最外层算起，用 / 分隔，例如 wmp-test/子/fmt.mp3
 import path from 'node:path';
-import { press, status } from './browser.js';
+import { hashing, press, status } from './browser.js';
 import { until } from './wait.js';
 
 export const local = 'wmp-test';
@@ -22,7 +22,8 @@ export async function pick(page, folder = local) {
 export function compared(page) {
   return until('比对完', () => page.evaluate(() => document.getElementById('compare-progress').hidden &&
     !document.getElementById('select-all').disabled &&
-    !document.querySelector('#songs > li[data-state=comparing]')));
+    !document.querySelector('#songs > li[data-state=comparing]')),
+  { timeout: hashing, seen: () => page.locator('#compare-progress, #songs-message').allTextContents() });
 }
 
 export async function recompare(page) {

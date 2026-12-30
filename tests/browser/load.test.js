@@ -205,7 +205,8 @@ test('TC-750-147 传输数超过上限', async (t) => {
   const numbers = [1, 2, 3, 4, 5];
   for (const n of numbers) {
     await makeFile(work.music, `下载${n}.flac`, 100 * MB);
-    await makeFile(work.client, `上传${n}.flac`, 100 * MB);
+    // 大小和音乐文件夹里的都不同，电脑不用先算哈希比对，上传能早点开始
+    await makeFile(work.client, `上传${n}.flac`, 100 * MB + n * 1000);
   }
   const host = await startHost(t, work);
   const relay = await startRelay(t);

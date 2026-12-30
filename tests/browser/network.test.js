@@ -71,7 +71,7 @@ test('TC-750-098 断网后恢复（上传，和浏览器自己下载）', async 
   const saved = await phone.save(await phone.next(G2));
   assert.equal(saved.sha256, await sha256(path.join(work.music, G2)));
   await status(page, 'songs', G2, sent);
-  await uploaded(page, G1, 60000);
+  await uploaded(page, G1, 120000);
   await same(work, G1, big);
 });
 
@@ -149,7 +149,7 @@ test('TC-750-100 重试从头传', async (t) => {
 
   const watch = watchStatus(page, 'uploads', G1, 20);
   await press(page, 'uploads', G1, 'retry');
-  await uploaded(page, G1, 60000);
+  await uploaded(page, G1, 120000);
   await watch.stop();
   const first = watch.texts().find((s) => s.startsWith('传输中'));
   assert.ok(Number(/\d+/.exec(first)[0]) < 20, `重试从 ${first} 开始`);
