@@ -235,8 +235,8 @@ export function createSongs({ list, message, local, own, onUnauthorized, onReloa
   }
 
   // 本地有没有这份内容（设计 4.6 第 4 步）
-  async function findLocal(size, sha256, signal) {
-    return findSame(await (listing ?? listFiles()), size, sha256, signal);
+  async function findLocal(size, expected, signal) {
+    return findSame(await (listing ?? listFiles()), size, expected, signal);
   }
 
   // 存好了一首，或者发现本地已经有了（这时只有 sha256）

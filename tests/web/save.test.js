@@ -149,6 +149,7 @@ globalThis.fetch = async (path, options = {}) => {
   const [, , kind, id, action] = url.pathname.split('/');
   if (kind === 'songs' && id === 'hashes') {
     const { ids } = JSON.parse(options.body);
+    computer.hashed.push(...ids);
     return reply(200, {
       results: ids.map((song) => ({ id: song, sha256: computer.songs.has(song) ? sha(computer.songs.get(song)) : null })),
     });
@@ -171,7 +172,7 @@ const { cleanLeftovers, findSame, listAudioFiles } = await import('../../src/Mus
 const bytes = (length, value) => Buffer.alloc(length, value);
 const song = (id, name = `${id}.mp3`) => ({ id, name, size: computer.songs.get(id)?.length ?? 100 });
 
-function setup(songs, local = {}, hooks = {}) {
+function setup(songs, local = {}, hooks = {}, { onSaved } = {}) {
   computer = {
     songs: new Map(Object.entries(songs)),
     send: halves,
@@ -179,6 +180,7 @@ function setup(songs, local = {}, hooks = {}) {
     status: { state: 'unknown' },
     unreachable: false,
     requests: [],
+    hashed: [],
     cancelled: [],
   };
   const directory = createDirectory(local, hooks);
@@ -195,7 +197,7 @@ function setup(songs, local = {}, hooks = {}) {
       const item = saves.items.get(songId);
       if (item) states.push(`${songId} ${item.state}`);
     },
-    onSaved: (songId, value) => saved.push({ songId, ...value }),
+    onSaved: onSaved ?? ((songId, value) => saved.push({ songId, ...value })),
     onUnauthorized: () => signedOut++,
   });
   return {
@@ -220,7 +222,7 @@ test('存进所选文件夹：内容一致，没有临时文件', async () => {
   assert.equal(t.saved[0].sha256, sha(data));
   assert.equal(t.saves.items.size, 0);
   // 状态按这个顺序走过
-  assert.deepEqual([...new Set(t.states)], ['a waiting', 'a comparing', 'a sending']);
+  assert.deepEqual([...new Set(t.states)], ['a waiting', 'a sending']);
   assert.deepEqual(computer.cancelled, []);
 });
 
@@ -382,13 +384,71 @@ test('内容没收全就结束：按中断处理', async () => {
   assert.deepEqual(t.directory.names(), []);
 });
 
+test('本地没有同样大小的文件：直接下载，不让电脑算哈希', async () => {
+  const t = setup({ a: bytes(100, 1) }, { '别的.mp3': bytes(99, 1) });
+  t.saves.start([song('a')]);
+  await until('存好', () => t.saved.length === 1);
+
+  assert.deepEqual(computer.hashed, []);
+  assert.deepEqual(computer.requests.map((r) => r.song), ['a']);
+  assert.equal(t.saved[0].sha256, sha(bytes(100, 1)));
+});
+
+test('有同样大小但内容不同的：问过哈希后照常下载', async () => {
+  const t = setup({ a: bytes(100, 1) }, { '别的.mp3': bytes(100, 2) });
+  t.saves.start([song('a')]);
+  await until('存好', () => t.saved.length === 1);
+
+  assert.deepEqual(computer.hashed, ['a']);
+  assert.deepEqual(computer.requests.map((r) => r.song), ['a']);
+  assert.deepEqual(t.directory.names(), ['a.mp3', '别的.mp3']);
+  assert.ok(t.states.includes('a comparing'));
+});
+
 test('电脑上的文件已经删了：报原因，不写文件', async () => {
   const t = setup({});
   t.saves.start([song('gone')]);
   assert.equal(await t.failed('gone'), 'file_missing');
   await t.idle();
+  assert.deepEqual(t.directory.names(), []);
+});
+
+test('电脑上的文件已经删了、本地有同样大小的：问哈希时就知道，不请求内容', async () => {
+  const t = setup({}, { '别的.mp3': bytes(100, 2) });
+  t.saves.start([song('gone')]);
+  assert.equal(await t.failed('gone'), 'file_missing');
+  await t.idle();
   assert.deepEqual(computer.requests, []);
 });
+
+test('本地文件夹读不了：说明重新选择', async () => {
+  const t = setup({ a: bytes(100, 1) });
+  t.directory.entries = () => { throw new DOMException('没有了', 'NotFoundError'); };
+  t.saves.start([song('a')]);
+  assert.equal(await t.failed('a'), 'local_folder');
+  await t.idle();
+  assert.deepEqual(computer.requests, []);
+});
+
+for (const [name, local] of [['下载完', {}], ['本地已经有', { '别的.mp3': bytes(100, 1) }]]) {
+  test(`${name}后记录出错：不算失败，文件保留`, async () => {
+    let called = false;
+    const t = setup({ a: bytes(100, 1) }, local, {}, {
+      async onSaved() {
+        called = true;
+        throw new DOMException('不行', 'InvalidStateError');
+      },
+    });
+    t.saves.start([song('a')]);
+    await until('记录', () => called);
+    await t.idle();
+
+    assert.equal(t.saves.items.size, 0);
+    assert.ok(!t.states.includes('a failed'));
+    assert.deepEqual(t.directory.names(), Object.keys(local).length ? ['别的.mp3'] : ['a.mp3']);
+    assert.deepEqual(computer.cancelled, []);
+  });
+}
 
 test('比对之后才删：按电脑端的回应报', async () => {
   const t = setup({ a: bytes(100, 1) });

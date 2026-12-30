@@ -76,12 +76,16 @@ export function createLocalHasher(signal) {
   return { hash, close: () => worker?.terminate() };
 }
 
-// files 里内容相同的那一个，没有时返回 null
-export async function findSame(files, size, sha256, signal) {
+// files 里内容相同的那一个，没有时返回 null。expected 给出要找的哈希：
+// 电脑要现算整首，所以没有同样大小的文件时不调用（设计 v1.3.15）
+export async function findSame(files, size, expected, signal) {
+  const sameSize = files.filter((file) => file.size === size);
+  if (!sameSize.length) return null;
+  const sha256 = await expected();
   const hasher = createLocalHasher(signal);
   try {
-    for (const file of files) {
-      if (file.size === size && await hasher.hash(file) === sha256) return file;
+    for (const file of sameSize) {
+      if (await hasher.hash(file) === sha256) return file;
     }
     return null;
   } finally {

@@ -8,7 +8,8 @@ const busyDelay = 3000;
 // 这么久没有新数据按传输中断处理（设计 4.9）
 const idleTimeout = 30000;
 
-const failure = (code) => Object.assign(new Error(code), { code });
+// 不用 code 这个名字：DOMException 自带数字的 code
+const failure = (reason) => Object.assign(new Error(reason), { reason });
 
 const delay = (ms, signal) => new Promise((resolve) => {
   const done = () => {
@@ -60,6 +61,16 @@ export function createSaves({ hint, folder, findLocal, onChange, onSaved, onUnau
     setActive(false);
     onChange();
     onUnauthorized();
+  }
+
+  // 歌已经在本地了：记录时出错不算下载失败
+  async function finish(item, value) {
+    try {
+      await onSaved(item.songId, value);
+    } catch {
+      // 下次比对时会认出来
+    }
+    drop(item);
   }
 
   // 读网络出错：问一次电脑端有没有记下原因（最多等 5 秒）
@@ -128,7 +139,7 @@ export function createSaves({ hint, folder, findLocal, onChange, onSaved, onUnau
       });
       if (name) saved = { directory, name, sha256 };
     } catch (error) {
-      code = error.code ?? 'local_write';
+      code = error.reason ?? 'local_write';
       if (code === 'network' && !signal.aborted) code = await computerReason(transfer);
     } finally {
       signal.removeEventListener('abort', abort);
@@ -141,8 +152,7 @@ export function createSaves({ hint, folder, findLocal, onChange, onSaved, onUnau
     }
 
     if (saved) {
-      await onSaved(item.songId, saved);
-      drop(item);
+      await finish(item, saved);
       return null;
     }
     if (code === 'busy' && !signal.aborted) return code;
@@ -156,13 +166,16 @@ export function createSaves({ hint, folder, findLocal, onChange, onSaved, onUnau
 
   async function save(item) {
     const { signal } = item.stop;
-    set(item, { state: 'comparing' });
-    const reply = await getSongHashes([item.songId], signal);
-    if (signal.aborted) return;
-    if (reply.error === 'not_authenticated') return unauthorized();
-    if (reply.error) return fail(item, reply.error);
-    const { sha256 } = reply.results[0];
-    if (!sha256) return fail(item, 'file_missing');
+
+    // 电脑上这首的哈希，本地有同样大小的文件时才问（设计 v1.3.15）
+    let asked = null;
+    const expected = () => asked ??= (async () => {
+      set(item, { state: 'comparing' });
+      const reply = await getSongHashes([item.songId], signal);
+      if (reply.error) throw failure(reply.error);
+      if (!reply.results[0].sha256) throw failure('file_missing');
+      return reply.results[0].sha256;
+    })();
 
     // 开始前再看一次本地有没有（设计 4.6 第 4 步）。查的时候换了文件夹就到新的里面查
     let directory;
@@ -170,18 +183,15 @@ export function createSaves({ hint, folder, findLocal, onChange, onSaved, onUnau
     do {
       directory = folder();
       try {
-        found = await findLocal(item.size, sha256, signal);
-      } catch {
-        if (!signal.aborted) fail(item, 'local_folder');
-        return;
+        found = await findLocal(item.size, expected, signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error.reason === 'not_authenticated') return unauthorized();
+        return fail(item, error.reason ?? 'local_folder');
       }
       if (signal.aborted) return;
     } while (directory !== folder());
-    if (found) {
-      await onSaved(item.songId, { sha256 });
-      drop(item);
-      return;
-    }
+    if (found) return finish(item, { sha256: await expected() });
 
     while (!signal.aborted) {
       set(item, { state: 'waiting' });
