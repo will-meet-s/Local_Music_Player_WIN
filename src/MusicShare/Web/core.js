@@ -7,6 +7,8 @@ export function isAccessCode(text) {
 
 // 把电脑端的回应变成对象，失败时带 error。body 是解析出的 JSON，不是 JSON 时为 null
 export function toReply(status, body) {
+  // 没收到回应。Firefox 断开连接时可能仍触发 load
+  if (status === 0) return { error: 'network' };
   if (status === 204) return {};
   if (status >= 200 && status < 300) return body ?? { error: 'unknown' };
   return { ...body, error: body?.error ?? 'unknown' };
@@ -82,9 +84,27 @@ export function outcomeOf(reply) {
 // 上传请求收到回应后的结局。null 表示回应说明不了结果，要按编号问电脑端
 export function sendOutcome(reply) {
   // 连接被重置后浏览器可能用同一个编号自动重发，得到 bad_request
-  if (reply.error === 'bad_request') return null;
+  if (reply.error === 'bad_request' || reply.error === 'network') return null;
   if (reply.error === 'busy') return { state: 'busy' };
   if (reply.error === 'cancelled') return { state: 'removed' };
   if (reply.error) return { state: stateForError(reply.error), error: reply.error };
   return { state: 'done' };
+}
+
+// 上传请求没有给出结果时，按传输编号问出结局（设计 4.11、v1.3.7）。query 和 cancel 返回电脑端的回应
+export async function lookUpOutcome({ allSent, query, cancel, confirming, wait, stopped }) {
+  let outcome = outcomeOf(await query());
+  if (!allSent) {
+    // 电脑还不知道连接断了：取消掉，别让它占着名额
+    if (outcome?.state === 'active') outcome = (await cancel()).state === 'done' ? { state: 'done' } : null;
+  } else if ((!outcome || outcome.state === 'active') && !stopped()) {
+    // 内容已经发完，电脑可能正在查重、马上就存下：不能取消，查到有结果为止。连不上也不算结果
+    confirming();
+    while (!stopped()) {
+      await wait();
+      outcome = outcomeOf(await query());
+      if (outcome && outcome.state !== 'active') break;
+    }
+  }
+  return outcome ?? { state: 'failed', error: 'network' };
 }

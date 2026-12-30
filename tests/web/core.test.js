@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf, sendOutcome } from '../../src/MusicShare/Web/core.js';
+import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf, sendOutcome, lookUpOutcome } from '../../src/MusicShare/Web/core.js';
 
 test('访问码必须是 6 位半角数字', () => {
   assert.equal(isAccessCode('482913'), true);
@@ -106,4 +106,66 @@ test('上传请求收到回应后的结局', () => {
   assert.deepEqual(sendOutcome(toReply(415, { error: 'unsupported_type' })), { state: 'skipped', error: 'unsupported_type' });
   // 浏览器用同一个编号自动重发时得到 bad_request：不能直接判失败，要按编号问电脑端
   assert.equal(sendOutcome(toReply(400, { error: 'bad_request' })), null);
+});
+
+// 电脑端依次给出 replies，记下取消了几次、有没有显示「正在确认结果」
+async function lookUp(allSent, replies, { cancelReply = { state: 'cancelled' }, stopped = () => false } = {}) {
+  const calls = { queries: 0, cancels: 0, confirming: 0 };
+  const outcome = await lookUpOutcome({
+    allSent,
+    query: async () => {
+      assert.ok(calls.queries < replies.length, '查询次数超出预期');
+      return replies[calls.queries++];
+    },
+    cancel: async () => (calls.cancels++, cancelReply),
+    confirming: () => calls.confirming++,
+    wait: async () => {},
+    stopped,
+  });
+  return { outcome, ...calls };
+}
+
+const active = { state: 'active' };
+const offline = { error: 'network' };
+
+test('内容已经发完时不取消，一直查到电脑端有结果', async () => {
+  assert.deepEqual(await lookUp(true, [active, active, { state: 'done' }]),
+    { outcome: { state: 'done' }, queries: 3, cancels: 0, confirming: 1 });
+  assert.deepEqual(await lookUp(true, [active, { state: 'failed', error: 'folder_switched' }]),
+    { outcome: { state: 'failed', error: 'folder_switched' }, queries: 2, cancels: 0, confirming: 1 });
+});
+
+test('内容已经发完时，连不上电脑端不算结果', async () => {
+  assert.deepEqual(await lookUp(true, [offline, active, offline, { state: 'done' }]),
+    { outcome: { state: 'done' }, queries: 4, cancels: 0, confirming: 1 });
+});
+
+test('内容已经发完且马上查到结果时，直接按结果处理', async () => {
+  assert.deepEqual(await lookUp(true, [{ state: 'done' }]),
+    { outcome: { state: 'done' }, queries: 1, cancels: 0, confirming: 0 });
+});
+
+test('内容没发完时，电脑端还在等就取消', async () => {
+  assert.deepEqual(await lookUp(false, [active]),
+    { outcome: { state: 'failed', error: 'network' }, queries: 1, cancels: 1, confirming: 0 });
+  assert.deepEqual(await lookUp(false, [active], { cancelReply: { state: 'done' } }),
+    { outcome: { state: 'done' }, queries: 1, cancels: 1, confirming: 0 });
+  assert.deepEqual(await lookUp(false, [offline]),
+    { outcome: { state: 'failed', error: 'network' }, queries: 1, cancels: 0, confirming: 0 });
+});
+
+test('用户点了取消后不再查，也不改成「正在确认结果」', async () => {
+  const early = await lookUp(true, [active], { stopped: () => true });
+  assert.equal(early.queries, 1);
+  assert.equal(early.confirming, 0);
+  let asked = 0;
+  const later = await lookUp(true, [active, active], { stopped: () => ++asked > 2 });
+  assert.equal(later.queries, 2);
+  assert.equal(later.cancels, 0);
+});
+
+test('状态码 0 是没收到回应，上传要按编号问电脑端', () => {
+  // Firefox 断开连接时可能触发 load，状态码 0、正文为空
+  assert.deepEqual(toReply(0, null), { error: 'network' });
+  assert.equal(sendOutcome(toReply(0, null)), null);
 });

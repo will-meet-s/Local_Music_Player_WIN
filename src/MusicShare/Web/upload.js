@@ -1,6 +1,6 @@
 // 上传队列：一次传一个（设计 4.3）。状态文字和判断在 core.js
 import { cancelTransfer, checkUpload, getTransfer } from './api.js';
-import { canCancel, formatSize, outcomeOf, sendOutcome, skipReason, stateForError, toReply, uploadText } from './core.js';
+import { canCancel, formatSize, lookUpOutcome, outcomeOf, sendOutcome, skipReason, stateForError, toReply, uploadText } from './core.js';
 import { keepAwake } from './wakelock.js';
 
 const idleTimeout = 30000;
@@ -187,18 +187,14 @@ export function createUploads({ list, hint, onUnauthorized }) {
         settled = true;
         clearTimeout(idle);
         clearInterval(poll);
-        resolve(await lookUp(item.id));
+        resolve(await lookUp(item));
       };
 
       xhr.open('PUT', `/api/uploads/${item.id}?name=${encodeURIComponent(item.file.name)}`);
       xhr.setRequestHeader('X-WMP', '1');
-      xhr.upload.onprogress = (event) => {
-        watch();
-        item.sent = event.loaded;
-        render(item);
-      };
-      xhr.upload.onload = () => {
-        // 内容发完后电脑可能还在查重，不按 30 秒算，改为定时查结果
+      // 内容发完后电脑可能还在查重，不按 30 秒算，改为定时查结果
+      const sentAll = () => {
+        if (item.allSent || settled) return;
         clearTimeout(idle);
         item.allSent = true;
         poll = setInterval(async () => {
@@ -209,6 +205,14 @@ export function createUploads({ list, hint, onUnauthorized }) {
           }
         }, pollInterval);
       };
+      // Firefox 要等电脑回应才触发 upload.onload，发没发完以进度为准
+      xhr.upload.onprogress = (event) => {
+        item.sent = event.loaded;
+        render(item);
+        if (event.loaded >= item.size) sentAll();
+        else if (!item.allSent) watch();
+      };
+      xhr.upload.onload = sentAll;
       xhr.onload = () => {
         let body = null;
         try {
@@ -231,14 +235,16 @@ export function createUploads({ list, hint, onUnauthorized }) {
     });
   }
 
-  async function lookUp(id) {
-    let outcome = outcomeOf(await getTransfer(id));
-    // 电脑还不知道连接断了：取消掉，别让它占着名额
-    if (outcome?.state === 'active') {
-      const reply = await cancelTransfer(id);
-      outcome = reply.state === 'done' ? { state: 'done' } : null;
-    }
-    return outcome ?? { state: 'failed', error: 'network' };
+  function lookUp(item) {
+    return lookUpOutcome({
+      allSent: item.allSent,
+      query: () => getTransfer(item.id),
+      cancel: () => cancelTransfer(item.id),
+      confirming: () => set(item, 'confirming'),
+      wait: () => delay(pollInterval),
+      // 用户点了取消就由取消那边决定结局
+      stopped: () => item.cancelling !== null,
+    });
   }
 
   function cancel(item) {
@@ -268,8 +274,6 @@ export function createUploads({ list, hint, onUnauthorized }) {
     } else {
       remove(item);
     }
-    item.cancelling = null;
-    if (!item.removed) render(item);
   }
 
   return {
