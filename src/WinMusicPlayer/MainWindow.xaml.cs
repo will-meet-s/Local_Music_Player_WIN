@@ -50,6 +50,9 @@ public sealed partial class MainWindow : Window
         SharePanelView.ToggleRequested += async () => await ToggleShareAsync();
         App.Share.Changed += () => DispatcherQueue.TryEnqueue(UpdateShareButton);
         UpdateShareButton();
+        // 网页传来的新歌进曲库（MPC-750 设计 4.5）
+        App.Share.FilesUploaded += (folder, paths) =>
+            DispatcherQueue.TryEnqueue(() => App.ViewModel.AddUploadedFiles(folder, paths));
 
         // Notice 提示条（T-008，界面接入方案 v1 §2.2）：3 秒后自动关闭，用户手动关闭时同样清空
         _noticeTimer = DispatcherQueue.CreateTimer();

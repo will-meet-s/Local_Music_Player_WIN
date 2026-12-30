@@ -29,6 +29,9 @@ public sealed class Preferences
 
     private static readonly object SaveGate = new();
 
+    /// <summary>保存到哪里：从哪里读的就写回哪里。</summary>
+    private string _path = FilePath;
+
     public string? LastFolder { get; set; }
     public PlayMode PlayMode { get; set; } = PlayMode.Sequential;
     public double Volume { get; set; } = 0.8;
@@ -80,12 +83,22 @@ public sealed class Preferences
     /// <summary>只做 JSON 序列化，不碰文件系统，方便单测覆盖配置格式。</summary>
     internal string Serialize() => JsonSerializer.Serialize(this, JsonOptions);
 
-    public static Preferences Load()
+    public static Preferences Load() => Load(FilePath);
+
+    /// <summary>指定文件路径是为了单测不碰真实的 <see cref="FilePath"/>。</summary>
+    internal static Preferences Load(string filePath)
+    {
+        var preferences = Read(filePath);
+        preferences._path = filePath;
+        return preferences;
+    }
+
+    private static Preferences Read(string filePath)
     {
         try
         {
-            if (!File.Exists(FilePath)) return new Preferences();
-            var json = File.ReadAllText(FilePath);
+            if (!File.Exists(filePath)) return new Preferences();
+            var json = File.ReadAllText(filePath);
             return Parse(json);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -106,7 +119,7 @@ public sealed class Preferences
         {
             lock (SaveGate)
             {
-                SaveToFile(FilePath, Serialize());
+                SaveToFile(_path, Serialize());
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

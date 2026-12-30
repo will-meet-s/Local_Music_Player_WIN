@@ -33,7 +33,7 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
     private static readonly TimeSpan SaveDebounceDelay = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan FlushTimeout = TimeSpan.FromSeconds(2);
 
-    private readonly NowPlayingStore _nowPlayingStore = new(NowPlayingStore.DefaultPath);
+    private readonly NowPlayingStore _nowPlayingStore;
     private CancellationTokenSource? _saveDebounceCts;
     private bool _saveFailureNotified;
 
@@ -66,9 +66,16 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
     private int _preloadVersion;
 
     public PlayerViewModel(SonglistService? songlistService = null)
+        : this(songlistService, Preferences.FilePath, NowPlayingStore.DefaultPath)
+    {
+    }
+
+    /// <summary>指定两个文件的位置，单测用它避开真实的用户数据。</summary>
+    internal PlayerViewModel(SonglistService? songlistService, string preferencesPath, string nowPlayingPath)
     {
         _songlistService = songlistService;
-        _preferences = Preferences.Load();
+        _preferences = Preferences.Load(preferencesPath);
+        _nowPlayingStore = new NowPlayingStore(nowPlayingPath);
 
         _playMode = _preferences.PlayMode;
         _volume = _preferences.Volume;
@@ -168,6 +175,7 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
         set
         {
             if (!Set(ref _searchText, value ?? "")) return;
+            _uploadedNotInPlaylist.Clear();
             Raise(nameof(IsFiltering));
             Raise(nameof(EmptyMessage));
             RebuildDisplayed();
@@ -219,6 +227,7 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
             if (!Set(ref _sortOrder, value)) return;
             _preferences.SortOrder = value;
             _preferences.Save();
+            _uploadedNotInPlaylist.Clear();
             RebuildDisplayed();
         }
     }
@@ -232,6 +241,7 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
             if (!Set(ref _sortAscending, value)) return;
             _preferences.SortAscending = value;
             _preferences.Save();
+            _uploadedNotInPlaylist.Clear();
             RebuildDisplayed();
         }
     }
@@ -552,6 +562,88 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
     public RelayCommand ClearNowPlayingCommand { get; }
     public RelayCommand ToggleNowPlayingDrawerCommand { get; }
 
+    // MARK: - 网页传歌（MPC-750）
+
+    /// <summary>传进曲库、还没进播放列表的歌。跟随状态下自动重排时不带上它们。</summary>
+    private readonly HashSet<string> _uploadedNotInPlaylist = new(TrackIdentity.Comparer);
+
+    /// <summary>扫描期间传来的歌，扫描结束后处理。</summary>
+    private readonly List<string> _uploadedDuringScan = new();
+
+    /// <summary>
+    /// 网页传来了新歌：加进曲库，不打断播放，不改播放列表（FR-008）。在 UI 线程上调用。
+    /// </summary>
+    /// <param name="folder">歌存在哪个文件夹；不是当前曲库的文件夹时忽略。</param>
+    public void AddUploadedFiles(string folder, IReadOnlyList<string> paths)
+    {
+        if (FolderPath is not { } current ||
+            !TrackIdentity.AreSame(Path.TrimEndingDirectorySeparator(folder),
+                Path.TrimEndingDirectorySeparator(current)))
+            return;
+
+        if (IsScanning) _uploadedDuringScan.AddRange(paths);
+        else AddToLibrary(paths);
+    }
+
+    private void AddToLibrary(IReadOnlyList<string> paths)
+    {
+        var known = new HashSet<string>(_library.Select(t => t.Path), TrackIdentity.Comparer);
+        var added = new List<Track>();
+        foreach (var path in paths)
+        {
+            if (!known.Add(path)) continue;
+            var track = Catalog.TryGet(path, out var existing) ? existing : new Track(path);
+            // 歌单里指向这个路径的歌可能早先标成了不可用，现在文件有了
+            track.IsAvailable = true;
+            added.Add(track);
+        }
+        if (added.Count == 0) return;
+
+        Catalog.RegisterLibrary(added);
+        var byPath = _library.Concat(added).ToDictionary(t => t.Path, StringComparer.Ordinal);
+        _library = LibraryScanner.Sort(byPath.Keys).Select(p => byPath[p]).ToList();
+        foreach (var track in added) _uploadedNotInPlaylist.Add(track.Path);
+
+        Raise(nameof(Library));
+        Raise(nameof(LibraryCount));
+        // 不走 RebuildDisplayed：它会同步播放列表并作废预加载的下一首
+        PlaceInDisplayed(added);
+        UpdatePlayingTrackMissing();
+
+        Observe(ReadUploadedMetadataAsync(added));
+    }
+
+    /// <summary>只读新歌的元数据，不打断正在进行的整库读取。</summary>
+    private async Task ReadUploadedMetadataAsync(IReadOnlyList<Track> added)
+    {
+        foreach (var track in added) await ReadMetadataAsync(track, CancellationToken.None);
+
+        // 标题、歌手到位后，排序位置和是否匹配搜索词可能变了
+        if (SortOrder != TrackSortOrder.FileOrder || IsFiltering) PlaceInDisplayed(added);
+    }
+
+    /// <summary>
+    /// 把这几首放到 <see cref="Tracks"/> 里该在的位置。只增删这几行，不清空重填：
+    /// 界面的滚动位置和多选保持不变。
+    /// </summary>
+    private void PlaceInDisplayed(IReadOnlyList<Track> tracks)
+    {
+        foreach (var track in tracks) Tracks.Remove(track);
+
+        var placing = tracks.ToHashSet();
+        var filtered = TrackFilter.Apply(_library, SearchText, SortOrder, SortAscending);
+        for (var i = 0; i < filtered.Count; i++)
+            if (placing.Contains(filtered[i])) Tracks.Insert(Math.Min(i, Tracks.Count), filtered[i]);
+
+        CurrentIndex = _playingTrack is null ? -1 : IndexOfPath(_playingTrack.Path);
+    }
+
+    /// <summary>单测用：换掉音频输出设备。</summary>
+    internal PlayerEngine Engine => _engine;
+
+    /// <summary>单测用：放慢读取元数据，或让它出错。</summary>
+    internal Func<string, Track> LoadMetadata { get; set; } = MetadataLoader.Load;
+
     // MARK: - 曲库扫描
 
     /// <summary>App 启动后调用：若上次的文件夹仍存在则自动重扫。</summary>
@@ -658,6 +750,8 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
         CurrentLyricIndex = -1;
         IsPlaying = false;
         _consecutiveFailures = 0;
+        _uploadedDuringScan.Clear();
+        _uploadedNotInPlaylist.Clear();
         // 换了曲库，旧关键词多半一条都匹配不上，留着只会看到空列表
         SearchText = "";
 
@@ -679,6 +773,7 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
     {
         if (FolderPath is not { } folder || IsScanning) return;
         _metadataCts?.Cancel();
+        _uploadedNotInPlaylist.Clear();
         _ = PerformScanAsync(folder, reportEmpty: false);
     }
 
@@ -690,6 +785,7 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
     private async Task PerformScanAsync(string folder, bool reportEmpty)
     {
         IsScanning = true;
+        var scanned = false;
 
         try
         {
@@ -705,6 +801,9 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
                     : new Track(p))
                 .ToList();
             Catalog.RegisterLibrary(_library);
+            // 扫描期间网页传来的歌：这次扫到了也不进播放列表
+            foreach (var path in _uploadedDuringScan)
+                if (!known.ContainsKey(path)) _uploadedNotInPlaylist.Add(path);
 
             Raise(nameof(Library));
             Raise(nameof(LibraryCount));
@@ -719,18 +818,23 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
 
             if (_library.Count == 0 && reportEmpty)
                 ErrorMessage = "该文件夹下没有找到受支持的音频文件";
+            scanned = true;
         }
         catch (Exception e)
         {
             ErrorMessage = $"扫描失败：{e.Message}";
-            return;
         }
         finally
         {
             IsScanning = false;
         }
 
-        _ = LoadMetadataAsync();
+        // 先让整库的读取取走它要读的歌，再补扫描漏掉的新歌，免得同一首读两遍
+        if (scanned) _ = LoadMetadataAsync();
+
+        var arrived = _uploadedDuringScan.ToArray();
+        _uploadedDuringScan.Clear();
+        AddToLibrary(arrived);
     }
 
     /// <summary>
@@ -752,17 +856,36 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
             // 重扫时大部分条目已经读过，跳过它们
             if (track.MetadataLoaded) continue;
 
-            var loaded = await Task.Run(() => MetadataLoader.Load(track.Path), token);
-            if (token.IsCancellationRequested) return;
-
-            CopyMetadata(from: loaded, to: track);
-            OnMetadataLoaded(track);
+            await ReadMetadataAsync(track, token);
         }
 
         if (token.IsCancellationRequested) return;
 
         // 标题 / 歌手到位后，按这两个维度排序的结果才是对的
         if (SortOrder != TrackSortOrder.FileOrder) RebuildDisplayed();
+    }
+
+    /// <summary>
+    /// 读一首歌的元数据并就地填上。读取出任何错都只记一笔：网页传来的文件可能根本不是音频，
+    /// 不能因为它让后面的歌读不到（MPC-750 设计 4.5 第 8 步）。
+    /// </summary>
+    private async Task ReadMetadataAsync(Track track, CancellationToken token)
+    {
+        Track loaded;
+        try
+        {
+            loaded = await Task.Run(() => LoadMetadata(track.Path), token);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // 不记路径和异常消息（可能带文件名）
+            SonglistService.Diagnostic?.Invoke("Metadata", $"[Metadata] {e.GetType().Name} 0x{e.HResult:X8}");
+            return;
+        }
+
+        if (token.IsCancellationRequested) return;
+        CopyMetadata(from: loaded, to: track);
+        OnMetadataLoaded(track);
     }
 
     /// <summary>
@@ -813,7 +936,7 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
         // 跟随状态下，播放列表整体替换成新的曲库展示结果，队列跟着重新对齐；
         // 独立状态下播放列表和队列都不动（T-001 设计方案 §4.1）
         if (NowPlaying.State == NowPlayingState.FollowLibrary)
-            NowPlaying.SyncFromLibrary(Tracks, _playingTrack, previousNowPlayingIndex);
+            NowPlaying.SyncFromLibrary(TracksForPlaylist(), _playingTrack, previousNowPlayingIndex);
 
         // 跟随状态恢复（T-010 方案 v2 §4.2）：RestoreNowPlaying 只记下了 currentPath，
         // 曲库扫描完成、上面的 SyncFromLibrary 跑完之后，这里才第一次有机会在 Items 里定位它。
@@ -839,6 +962,11 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
         // 列表变了，预判的「下一首」可能已经不对
         _engine.InvalidatePreload();
     }
+
+    private IReadOnlyList<Track> TracksForPlaylist() =>
+        _uploadedNotInPlaylist.Count == 0
+            ? Tracks
+            : Tracks.Where(t => !_uploadedNotInPlaylist.Contains(t.Path)).ToList();
 
     /// <summary>在 <see cref="Tracks"/> 里按路径定位，用于曲库列表的高亮（<see cref="CurrentIndex"/>）。</summary>
     private int IndexOfPath(string path)
@@ -876,6 +1004,7 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
         if (index < 0 || index >= Tracks.Count) return;
         if (!await EnsurePlayable(Tracks[index])) return;
 
+        _uploadedNotInPlaylist.Clear();
         NowPlaying.PlayFromLibrary(Tracks, index);
         StartCurrent();
     }
