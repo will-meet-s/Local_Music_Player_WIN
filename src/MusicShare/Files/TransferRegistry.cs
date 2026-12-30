@@ -71,7 +71,7 @@ internal sealed class TransferRegistry
     /// <summary>浏览器自己下载的那些占了几个名额。它们另有登记，名额和这里的一起算。</summary>
     public Func<int> OtherActive { get; init; } = () => 0;
 
-    /// <summary>正在传的上传。</summary>
+    /// <summary>正在传的上传和直接存入的下载。</summary>
     public int ActiveCount
     {
         get { lock (_sync) return _active; }
@@ -185,7 +185,7 @@ internal sealed class TransferRegistry
         }
     }
 
-    public void Complete(Transfer transfer, string result, string? name)
+    public void Complete(Transfer transfer, string? result, string? name)
     {
         lock (_sync)
         {

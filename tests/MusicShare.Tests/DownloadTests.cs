@@ -790,4 +790,209 @@ public sealed class DownloadTests : ServerFixture
             new { ids = Enumerable.Repeat(unknown, 101) });
         Assert.Equal(HttpStatusCode.BadRequest, tooMany.Status);
     }
+
+    // ----- 直接存入用的接口（设计 4.6、v1.3.14 第 10 条） -----
+
+    /// <summary>网页自己取歌：编号是网页生成的，不用先登记。</summary>
+    private async Task<Registered> Content(string name, string? transfer = null)
+    {
+        var id = transfer ?? Browser.NewId();
+        return new Registered(id, $"/api/songs/{await SongId(name)}/content?d={id}");
+    }
+
+    private static async Task<string> Text(Downloader request) =>
+        System.Text.Encoding.UTF8.GetString(await request.ReadAll());
+
+    [Fact]
+    public async Task Content_GivesTheWholeFileAtOnce_AndIsDone()
+    {
+        await Ready(("中文 歌.mp3", Medium));
+        var download = await Content("中文 歌.mp3");
+
+        await using var request = await Get(download);
+        // 时间没有走过：不像浏览器下载那样扣住最后一段
+        var data = await request.ReadAll();
+        await Settled();
+
+        Assert.Equal(200, request.Status);
+        Assert.Equal(Medium, request.Length);
+        Assert.Equal("application/octet-stream", request.Headers["Content-Type"]);
+        Assert.Equal("attachment; filename*=UTF-8''" + Uri.EscapeDataString("中文 歌.mp3"),
+            request.Headers["Content-Disposition"]);
+        Assert.Equal("no-store", request.Headers["Cache-Control"]);
+        Assert.Equal(Bytes("中文 歌.mp3", Medium), data);
+        await WaitUntil(async () => await State(download) == "done");
+        var status = await Status(download.Id);
+        Assert.Equal(Medium, status.GetProperty("sent").GetInt64());
+        Assert.False(status.TryGetProperty("result", out _));
+        Assert.Equal(0, _service.Snapshot.ActiveTransfers);
+        // 发的时候顺便算好了哈希，下次比对不用再读一遍文件
+        var sha256 = Sha(Bytes("中文 歌.mp3", Medium));
+        var cache = Path.Combine(_data.Path, "hash-cache.json");
+        await WaitUntil(() => File.Exists(cache) && File.ReadAllText(cache).Contains(sha256));
+    }
+
+    [Theory]
+    [InlineData("gone", 404, "file_missing")]
+    [InlineData("unknown", 404, "file_missing")]
+    [InlineData("switched", 409, "folder_switched")]
+    [InlineData("unavailable", 503, "folder_unavailable")]
+    public async Task Content_SaysWhyItCannotBeSent(string what, int status, string error)
+    {
+        await Ready(("a.mp3", Small));
+        var download = await Content("a.mp3");
+        using var next = new TempFolder();
+        switch (what)
+        {
+            case "gone": File.Delete(Path.Combine(_music.Path, "a.mp3")); break;
+            case "unknown": download = new Registered(download.Id, $"/api/songs/{Browser.NewId()}/content?d={download.Id}"); break;
+            case "switched": await _service.SwitchFolderAsync(next.Path); break;
+            case "unavailable": _music.Delete(); break;
+        }
+
+        await using var request = await Get(download);
+
+        Assert.Equal(status, request.Status);
+        Assert.Contains($"{{\"error\":\"{error}\"}}", await Text(request));
+        if (what == "unavailable") _music.Recreate();
+    }
+
+    [Fact]
+    public async Task Content_NeedsASessionAndATransferId()
+    {
+        await Ready(("a.mp3", Small));
+        var song = await SongId("a.mp3");
+        var download = await Content("a.mp3");
+
+        await using (var anonymous = await Downloader.Send(_service, download.Url, null))
+            Assert.Equal(401, anonymous.Status);
+        foreach (var query in new[] { "", "?d=x" })
+        {
+            await using var bad = await Downloader.Send(_service, $"/api/songs/{song}/content{query}", _browser.Cookie);
+            Assert.Equal(400, bad.Status);
+        }
+        // 用过的编号，浏览器下载登记过的也算
+        await Fetch(download);
+        var registered = await Register("a.mp3");
+        foreach (var used in new[] { download.Id, registered.Id })
+        {
+            await using var again = await Get(await Content("a.mp3", used));
+            Assert.Equal(400, again.Status);
+        }
+    }
+
+    [Fact]
+    public async Task Content_OfACancelledTransfer_IsRefused()
+    {
+        await Ready(("a.mp3", Small));
+        var download = await Content("a.mp3");
+        await _browser.Json(HttpMethod.Post, $"api/transfers/{download.Id}/cancel");
+
+        await using var request = await Get(download);
+
+        Assert.Equal(409, request.Status);
+        Assert.Contains("{\"error\":\"cancelled\"}", await Text(request));
+    }
+
+    [Fact]
+    public async Task Content_TakesASlot_AndGivesItBackWhenThePhoneLeaves()
+    {
+        await Ready(("d.flac", Large));
+        var open = new List<(Registered Download, Downloader Request)>();
+        for (var i = 0; i < 8; i++)
+        {
+            var download = await Content("d.flac");
+            open.Add((download, await Get(download)));
+        }
+        Assert.Equal(8, _service.Snapshot.ActiveTransfers);
+
+        await using (var extra = await Get(await Content("d.flac")))
+        {
+            Assert.Equal(503, extra.Status);
+            Assert.Contains("{\"error\":\"busy\"}", await Text(extra));
+        }
+        open[0].Request.Disconnect();
+        await WaitUntil(() => _service.Snapshot.ActiveTransfers == 7);
+
+        // 没有原因：网页显示传输中断
+        Assert.Equal("failed", await State(open[0].Download));
+        await using var next = await Get(await Content("d.flac"));
+        Assert.Equal(200, next.Status);
+        foreach (var (_, request) in open) await request.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData("cancel", "cancelled")]
+    [InlineData("switch", "failed folder_switched")]
+    [InlineData("shrink", "failed file_missing")]
+    public async Task Content_StopsInTheMiddle(string what, string expected)
+    {
+        await Ready(("d.flac", Large));
+        var download = await Content("d.flac");
+        await using var request = await Get(download);
+        await request.Read(1000);
+        using var next = new TempFolder();
+
+        switch (what)
+        {
+            case "cancel": await _browser.Json(HttpMethod.Post, $"api/transfers/{download.Id}/cancel"); break;
+            case "switch": await _service.SwitchFolderAsync(next.Path); break;
+            case "shrink": File.WriteAllBytes(Path.Combine(_music.Path, "d.flac"), new byte[10]); break;
+        }
+        var rest = await request.ReadAll();
+
+        Assert.True(rest.Length < Large - 1000);
+        await WaitUntil(() => _service.Snapshot.ActiveTransfers == 0);
+        Assert.Equal(expected, await State(download));
+    }
+
+    [Fact]
+    public async Task Content_NotBeingReadForAMinute_IsDisconnected()
+    {
+        await Ready(("d.flac", Large));
+        var download = await Content("d.flac");
+        await using var request = await Get(download);
+        // 客户端不读，电脑端写不下去
+        await WaitUntil(() => _time.HasTimer(TimeSpan.FromSeconds(60)));
+        await Task.Delay(500);
+
+        _time.Advance(TimeSpan.FromSeconds(60));
+
+        await WaitUntil(() => _service.Snapshot.ActiveTransfers == 0);
+        Assert.True((await request.ReadAll()).Length < Large);
+        Assert.Equal("failed", await State(download));
+    }
+
+    /// <summary>和浏览器下载一样，最后一次写入开始以后对方断开仍算发完（设计 v1.3.13）。</summary>
+    [Theory]
+    [InlineData(2, "failed")]
+    [InlineData(3, "done")]
+    [InlineData(4, "done")]
+    public async Task Content_ClosingAroundTheLastWrite(int stopAt, string expected)
+    {
+        await Ready(("a.mp3", Small));
+        var download = await Content("a.mp3");
+        var writeTimeout = TimeSpan.FromSeconds(60);
+        using var stopped = new ManualResetEventSlim();
+        using var closed = new ManualResetEventSlim();
+        var changes = 0;
+        _time.Changing = (before, after) =>
+        {
+            var arm = after == writeTimeout;
+            var disarm = after == Timeout.InfiniteTimeSpan && before == writeTimeout;
+            if (!(arm || disarm) || Interlocked.Increment(ref changes) != stopAt) return;
+            stopped.Set();
+            closed.Wait(TimeSpan.FromSeconds(5));
+            Thread.Sleep(200);
+        };
+
+        var request = await Get(download);
+        await request.Read(stopAt < 4 ? 32 * 1024 : Small);
+        await WaitUntil(() => stopped.IsSet);
+        request.Disconnect();
+        closed.Set();
+
+        await WaitUntil(() => _service.Snapshot.ActiveTransfers == 0);
+        Assert.Equal(expected, await State(download));
+    }
 }

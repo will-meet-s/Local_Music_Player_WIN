@@ -9,7 +9,7 @@ using MusicShare.Files;
 
 namespace MusicShare.Net;
 
-/// <summary>浏览器自己下载的接口和状态查询（MPC-750 设计 2.3、4.12）。会话在进来之前已经检查过。</summary>
+/// <summary>下载的接口和状态查询（MPC-750 设计 2.3、4.12）。会话在进来之前已经检查过。</summary>
 internal sealed partial class DownloadApi
 {
     private const int ReadSize = 256 * 1024;
@@ -51,6 +51,7 @@ internal sealed partial class DownloadApi
         app.MapMethods("/api/downloads/{id}/{name}", new[] { HttpMethods.Get, HttpMethods.Head },
             (RequestDelegate)ContentAsync);
         app.MapPost("/api/transfers/status", (RequestDelegate)StatusesAsync);
+        MapDirect(app);
     }
 
     /// <summary>状态查询里一个下载的样子。没有的字段不写；<c>done</c> 一定带 <c>sha256</c>，没算好时为 null。</summary>

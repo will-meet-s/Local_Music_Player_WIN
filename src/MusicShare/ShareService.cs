@@ -279,7 +279,7 @@ public sealed class ShareService : IAsyncDisposable
         }
     }
 
-    /// <summary>面板上的「正在传输 N 个」：上传加上浏览器自己的下载。</summary>
+    /// <summary>面板上的「正在传输 N 个」：上传和直接存入，加上浏览器自己的下载。</summary>
     private void CountTransfers(Session session) => Update(s => _session == session
         ? s with { ActiveTransfers = session.Transfers.ActiveCount + session.Downloads.ActiveCount }
         : s);

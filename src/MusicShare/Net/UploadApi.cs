@@ -307,7 +307,8 @@ internal sealed class UploadApi
         }
         if (transfer.State == TransferState.Done)
         {
-            result["result"] = transfer.Result;
+            // 直接存入的下载没有这一项
+            if (transfer.Result is not null) result["result"] = transfer.Result;
             if (transfer.Name is not null) result["name"] = transfer.Name;
         }
         if (transfer.State == TransferState.Failed && transfer.Error is not null) result["error"] = transfer.Error;
