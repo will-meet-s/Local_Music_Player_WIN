@@ -37,6 +37,14 @@ jobs:
             Write-Output "::error title=$(EscProp $r.testName)::$(Esc $msg)"
           }
 
+  device-kit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 真机测试文件的生成脚本（自带的 PowerShell 5.1）
+        shell: powershell
+        run: tests/device-kit/test.ps1
+
   publish:
     needs: build
     runs-on: windows-latest
@@ -65,6 +73,7 @@ jobs:
           if ($files.Count -ne 1 -or $files[0].Name -ne 'WinMusicPlayer.exe') {
             throw "单文件发布目录里有 $($files.Count) 个文件，不是只有一个 WinMusicPlayer.exe"
           }
+          Write-Output "::notice title=WinMusicPlayer.exe 的 SHA-256::$((Get-FileHash $files[0].FullName).Hash.ToLower())"
       - name: 生成本包包含清单
         shell: pwsh
         run: |
