@@ -1,35 +1,6 @@
 // 直存浏览器的本地文件夹：记住选过的文件夹和算过的哈希（设计 3、4.6）
 import { isAudioName } from './core.js';
-
-let database = null;
-
-function open() {
-  database ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open('wmp', 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('folder');
-      request.result.createObjectStore('hashes', { keyPath: 'path' });
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  return database;
-}
-
-// 浏览器不让存时返回 undefined：只是下次要重新选、重新算
-async function withStore(name, mode, action) {
-  try {
-    const db = await open();
-    return await new Promise((resolve, reject) => {
-      const transaction = db.transaction(name, mode);
-      const request = action(transaction.objectStore(name));
-      transaction.oncomplete = () => resolve(request.result);
-      transaction.onabort = () => reject(transaction.error);
-    });
-  } catch {
-    return undefined;
-  }
-}
+import { withStore } from './db.js';
 
 export function savedFolder() {
   return withStore('folder', 'readonly', (store) => store.get('folder'));

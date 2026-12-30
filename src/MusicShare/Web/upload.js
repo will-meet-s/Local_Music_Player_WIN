@@ -1,5 +1,5 @@
 // 上传队列：一次传一个（设计 4.3）。状态文字和判断在 core.js
-import { cancelTransfer, checkUpload, getTransfer } from './api.js';
+import { cancelTransfer, checkUpload, getTransfer, newId } from './api.js';
 import { canCancel, formatSize, lookUpOutcome, outcomeOf, sendOutcome, skipReason, stateForError, toReply, uploadText } from './core.js';
 import { keepAwake } from './wakelock.js';
 
@@ -8,10 +8,6 @@ const pollInterval = 5000;
 const busyDelay = 3000;
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function newId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 export function createUploads({ list, hint, onUnauthorized }) {
   const items = [];

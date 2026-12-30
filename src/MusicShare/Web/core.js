@@ -172,3 +172,48 @@ export function songText({ state }) {
     default: return '';
   }
 }
+
+export function isQuark(userAgent) {
+  return userAgent.includes('Quark/');
+}
+
+// 浏览器自己下载的项目：waiting、confirming、sending、sent、failed。没有项目时看下载记录
+export function downloadText(item, downloaded) {
+  switch (item?.state) {
+    case 'waiting': return '等待';
+    case 'confirming': return '等待浏览器确认';
+    case 'sending': return `传输中 ${percent({ sent: item.sent, size: item.total })}%`;
+    case 'sent': return '电脑已发完，请在浏览器的下载列表确认';
+    case 'failed': return `失败：${errorText({ error: item.error })}`;
+    default: return downloaded ? '下载过' : '未下载';
+  }
+}
+
+// 还没有结果，不能再点下载
+export function downloadBusy(item) {
+  return ['waiting', 'confirming', 'sending'].includes(item?.state);
+}
+
+// 按电脑端的状态更新一项（设计 4.12）。返回要改的字段；null 表示恢复为点下载之前
+export function downloadOutcome(item, result) {
+  const { sent, total } = result;
+  switch (result.state) {
+    case 'waiting': return { state: 'confirming', sent, total };
+    case 'active': return { state: 'sending', sent, total };
+    // 停住不是最终状态，之后取完了还会改
+    case 'stalled': return { state: 'failed', error: result.reason, sent, total };
+    case 'done': return { state: 'sent', sha256: result.sha256, sent, total };
+    case 'failed': return { state: 'failed', error: result.error ?? 'interrupted', sent, total };
+    // 过期或电脑端重新开启过：已经有结果的保持原样
+    case 'unknown':
+      return item.state === 'failed' || item.state === 'sent'
+        ? { state: item.state, ...(item.error && { error: item.error }) }
+        : null;
+    default: return null;
+  }
+}
+
+// 「全选」不选下载过的（FR-018 第 3 条）和正在下载的
+export function selectAll(songs, downloaded, items) {
+  return songs.filter((song) => !downloaded.has(song.id) && !downloadBusy(items.get(song.id))).map((song) => song.id);
+}

@@ -115,3 +115,21 @@ li button {
 li[data-state='failed'] .status {
   color: #a4262c;
 }
+
+li label.name {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  margin: 0;
+}
+
+li input[type='checkbox'] {
+  flex: none;
+  width: 1.5rem;
+  min-height: 1.5rem;
+}
+
+li label.name span {
+  min-width: 0;
+}

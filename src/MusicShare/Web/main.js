@@ -29,6 +29,14 @@ const songs = createSongs({
     recompare: document.getElementById('recompare'),
     progress: document.getElementById('compare-progress'),
   },
+  own: {
+    section: document.getElementById('own-download'),
+    quarkNote: document.getElementById('quark-note'),
+    selectAll: document.getElementById('select-all'),
+    downloadSelected: document.getElementById('download-selected'),
+    hint: document.getElementById('download-hint'),
+    message: document.getElementById('download-message'),
+  },
   onUnauthorized: () => refresh(),
   onReload: () => refresh(true),
 });

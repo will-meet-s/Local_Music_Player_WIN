@@ -1,11 +1,14 @@
-// 电脑上的歌曲列表，直存浏览器再和本地文件夹比对（设计 4.6）。状态文字和判断在 core.js
+// 电脑上的歌曲列表。直存浏览器和本地文件夹比对（设计 4.6），其他浏览器在这里下载（4.12）。状态文字和判断在 core.js
 import { getSongHashes, getSongs } from './api.js';
-import { batches, errorText, formatSize, groupBySize, isDirectStore, songText } from './core.js';
+import {
+  batches, downloadBusy, downloadText, errorText, formatSize, groupBySize, isDirectStore, isQuark, selectAll, songText,
+} from './core.js';
+import { createDownloads } from './downloads.js';
 import { createLocalHasher, listAudioFiles, savedFolder, saveFolder } from './folder.js';
 
 const permissionMode = { mode: 'readwrite' };
 
-export function createSongs({ list, message, local, onUnauthorized, onReload }) {
+export function createSongs({ list, message, local, own, onUnauthorized, onReload }) {
   const direct = isDirectStore({
     hasPicker: 'showDirectoryPicker' in window,
     userAgentData: navigator.userAgentData,
@@ -19,6 +22,21 @@ export function createSongs({ list, message, local, onUnauthorized, onReload }) 
   // 记住的文件夹，还要用户点一下授权
   let remembered = null;
   let comparing = null;
+  // 自带下载的浏览器：勾选的歌
+  const selected = new Set();
+  let checking = false;
+  const downloads = direct ? null : createDownloads({
+    hint: own.hint,
+    onChange: (songId) => {
+      for (const song of songs) if (songId === undefined || song.id === songId) renderDownload(song);
+      renderToolbar();
+    },
+    onMessage: (text) => {
+      own.message.textContent = text;
+      own.message.hidden = !text;
+    },
+    onUnauthorized,
+  });
 
   function showMessage(text) {
     message.textContent = text;
@@ -51,18 +69,84 @@ export function createSongs({ list, message, local, onUnauthorized, onReload }) 
   }
 
   // 文件名和文件夹名一律用 textContent 写入（设计 5.5）
-  function element(className, text) {
-    const node = document.createElement('span');
+  function element(className, text, tag = 'span') {
+    const node = document.createElement(tag);
     node.className = className;
     node.textContent = text;
     return node;
   }
 
+  function button(className, text, action) {
+    const node = element(className, text, 'button');
+    node.type = 'button';
+    node.addEventListener('click', action);
+    return node;
+  }
+
+  function renderDownload(song) {
+    const item = downloads.items.get(song.id);
+    const busy = downloadBusy(item);
+    song.status.textContent = downloadText(item, downloads.downloaded.has(song.id));
+    song.row.dataset.state = item?.state ?? '';
+    song.checkbox.disabled = busy;
+    if (busy) selected.delete(song.id);
+    song.checkbox.checked = selected.has(song.id);
+    song.progress.hidden = item?.state !== 'sending';
+    song.progress.max = song.size;
+    song.progress.value = item?.sent ?? 0;
+    song.download.hidden = busy || item?.state === 'failed';
+    song.cancel.hidden = !busy;
+    song.cancel.disabled = Boolean(item?.cancelling);
+    song.retry.hidden = item?.state !== 'failed';
+  }
+
+  function renderToolbar() {
+    own.selectAll.disabled = checking || !songs.length;
+    if (!checking) own.selectAll.textContent = '全选';
+    own.downloadSelected.disabled = !selected.size;
+    own.downloadSelected.textContent = selected.size ? `下载所选（${selected.size} 首）` : '下载所选';
+  }
+
   function createSong({ id, name, size, folder: subfolder }) {
     const song = { id, name, size, state: null, row: document.createElement('li'), status: element('status', '') };
-    song.row.append(element('name', name), element('size', formatSize(size)), element('subfolder', subfolder),
-      song.status);
+    const details = [element('size', formatSize(size)), element('subfolder', subfolder), song.status];
+    if (direct) {
+      song.row.append(element('name', name), ...details);
+      return song;
+    }
+
+    const title = element('name', '', 'label');
+    song.checkbox = document.createElement('input');
+    song.checkbox.type = 'checkbox';
+    song.checkbox.addEventListener('change', () => {
+      if (song.checkbox.checked) selected.add(id);
+      else selected.delete(id);
+      renderToolbar();
+    });
+    title.append(song.checkbox, element('', name));
+    song.progress = document.createElement('progress');
+    song.download = button('download', '下载', () => downloads.start([song]));
+    song.cancel = button('cancel', '取消', () => downloads.cancel(song));
+    song.retry = button('retry', '重试', () => downloads.retry(song));
+    song.row.append(title, ...details, song.progress, song.download, song.cancel, song.retry);
+    renderDownload(song);
     return song;
+  }
+
+  // 认出下载过的歌。没核对完时不能全选（设计 4.12）
+  async function check() {
+    const current = loads;
+    checking = true;
+    own.selectAll.textContent = '正在核对';
+    renderToolbar();
+    const error = await downloads.check(songs, (done, total) => {
+      own.selectAll.textContent = `正在核对 ${done}/${total}`;
+    }, () => current !== loads);
+    if (current !== loads) return;
+    checking = false;
+    songs.forEach(renderDownload);
+    renderToolbar();
+    if (error) fail(error);
   }
 
   function clear() {
@@ -70,9 +154,12 @@ export function createSongs({ list, message, local, onUnauthorized, onReload }) 
     comparing?.abort();
     generation = null;
     songs = [];
+    selected.clear();
+    checking = false;
     list.replaceChildren();
     showMessage('');
     showProgress('');
+    if (!direct) renderToolbar();
   }
 
   async function load() {
@@ -84,7 +171,12 @@ export function createSongs({ list, message, local, onUnauthorized, onReload }) 
     generation = reply.generation;
     songs = reply.songs.map(createSong);
     list.replaceChildren(...songs.map((song) => song.row));
-    compare();
+    if (direct) {
+      compare();
+    } else {
+      downloads.restore();
+      check();
+    }
   }
 
   // 打开网页、更换文件夹、重新比对时执行
@@ -188,6 +280,27 @@ export function createSongs({ list, message, local, onUnauthorized, onReload }) 
 
   // 其他浏览器不出现选文件夹的步骤（FR-015）
   local.section.hidden = !direct;
+  own.section.hidden = direct;
+  if (!direct) {
+    own.quarkNote.hidden = !isQuark(navigator.userAgent);
+    own.selectAll.addEventListener('click', () => {
+      const all = selectAll(songs, downloads.downloaded, downloads.items);
+      // 已经全选上时再点一次就是清掉
+      const clearing = all.length === selected.size && all.every((id) => selected.has(id));
+      selected.clear();
+      if (!clearing) all.forEach((id) => selected.add(id));
+      songs.forEach(renderDownload);
+      renderToolbar();
+    });
+    own.downloadSelected.addEventListener('click', () => {
+      const wanted = songs.filter((song) => selected.has(song.id));
+      selected.clear();
+      songs.forEach(renderDownload);
+      downloads.start(wanted);
+      renderToolbar();
+    });
+    renderToolbar();
+  }
   if (direct) {
     local.pick.addEventListener('click', pick);
     local.resume.addEventListener('click', resume);

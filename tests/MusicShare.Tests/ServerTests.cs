@@ -168,6 +168,8 @@ public sealed class ServerTests : ServerFixture
     [InlineData("upload.js")]
     [InlineData("songs.js")]
     [InlineData("folder.js")]
+    [InlineData("db.js")]
+    [InlineData("downloads.js")]
     [InlineData("wakelock.js")]
     [InlineData("hash-worker.js")]
     [InlineData("sha256.umd.min.js")]

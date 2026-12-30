@@ -14,6 +14,8 @@ export const errorMessages = {
   folder_readonly: () => '电脑上的音乐文件夹不允许写入，请在电脑上换一个文件夹',
   folder_switched: () => '电脑上已更换音乐文件夹，请刷新网页',
   file_missing: () => '电脑上已经没有这个文件，请刷新列表',
+  not_confirmed: () => '没有开始下载。可能没有在浏览器里点确认，或点了取消。请重试',
+  interrupted: () => '没有发完。可能是取消、断网或手机空间不足。浏览器如果自己续上，这里会更新',
   local_folder: () => '无法读取所选文件夹，请重新选择文件夹',
 };
 

@@ -26,6 +26,28 @@ async function requestWithin(ms, path, options, signal) {
   }
 }
 
+// 传输编号：32 位小写十六进制。不用 randomUUID：老的 iOS Safari 没有
+export function newId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function startDownload(song, transfer) {
+  return requestWithin(15000, '/api/downloads', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WMP': '1' },
+    body: JSON.stringify({ song, transfer }),
+  });
+}
+
+export function getStatuses(ids) {
+  return requestWithin(5000, '/api/transfers/status', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WMP': '1' },
+    body: JSON.stringify({ ids }),
+    cache: 'no-store',
+  });
+}
+
 export function checkUpload(name, size, sha256, signal) {
   // 电脑可能要现算 2 GB 文件的哈希（设计 4.9）
   return requestWithin(120000, '/api/uploads/check', {

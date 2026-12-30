@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf, sendOutcome, lookUpOutcome, isDirectStore, isAudioName, groupBySize, batches, songText } from '../../src/MusicShare/Web/core.js';
+import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf, sendOutcome, lookUpOutcome, isDirectStore, isAudioName, groupBySize, batches, songText, isQuark, downloadText, downloadOutcome, downloadBusy, selectAll } from '../../src/MusicShare/Web/core.js';
 
 test('访问码必须是 6 位半角数字', () => {
   assert.equal(isAccessCode('482913'), true);
@@ -231,4 +231,64 @@ test('歌曲状态文字', () => {
   assert.equal(songText({ state: 'missing' }), '未下载');
   assert.equal(songText({ state: 'downloaded' }), '已下载');
   assert.equal(songText({ state: 'gone' }), '电脑上已经没有这个文件，请刷新列表');
+});
+
+test('认出夸克', () => {
+  assert.equal(isQuark('Mozilla/5.0 (Linux; U; Android 14) Chrome/144.0 Quark/10.24.0.1215 Mobile Safari/537.36'), true);
+  assert.equal(isQuark('Mozilla/5.0 (Windows NT 10.0; rv:162.0) Gecko/20100101 Firefox/162.0'), false);
+});
+
+test('自带下载的状态文字', () => {
+  assert.equal(downloadText(undefined, false), '未下载');
+  assert.equal(downloadText(undefined, true), '下载过');
+  assert.equal(downloadText({ state: 'waiting' }, false), '等待');
+  assert.equal(downloadText({ state: 'confirming' }, false), '等待浏览器确认');
+  assert.equal(downloadText({ state: 'sending', sent: 333, total: 1000 }, false), '传输中 33%');
+  assert.equal(downloadText({ state: 'sent' }, true), '电脑已发完，请在浏览器的下载列表确认');
+  assert.equal(downloadText({ state: 'failed', error: 'not_confirmed' }, false),
+    '失败：没有开始下载。可能没有在浏览器里点确认，或点了取消。请重试');
+  assert.equal(downloadText({ state: 'failed', error: 'interrupted' }, false),
+    '失败：没有发完。可能是取消、断网或手机空间不足。浏览器如果自己续上，这里会更新');
+  assert.equal(downloadText({ state: 'failed', error: 'file_missing' }, false),
+    '失败：电脑上已经没有这个文件，请刷新列表');
+  // 不能写成「已下载」或「已保存」
+  assert.doesNotMatch(downloadText({ state: 'sent' }, true), /已下载|已保存/);
+});
+
+test('按电脑端的状态更新下载', () => {
+  const item = { state: 'confirming' };
+  assert.deepEqual(downloadOutcome(item, { state: 'waiting', sent: 0, total: 9 }), { state: 'confirming', sent: 0, total: 9 });
+  assert.deepEqual(downloadOutcome(item, { state: 'active', sent: 3, total: 9 }), { state: 'sending', sent: 3, total: 9 });
+  assert.deepEqual(downloadOutcome(item, { state: 'stalled', reason: 'not_confirmed', sent: 0, total: 9 }),
+    { state: 'failed', error: 'not_confirmed', sent: 0, total: 9 });
+  assert.deepEqual(downloadOutcome(item, { state: 'done', sent: 9, total: 9, sha256: null }),
+    { state: 'sent', sha256: null, sent: 9, total: 9 });
+  assert.deepEqual(downloadOutcome(item, { state: 'failed', error: 'folder_switched', sent: 3, total: 9 }),
+    { state: 'failed', error: 'folder_switched', sent: 3, total: 9 });
+  assert.equal(downloadOutcome(item, { state: 'failed', sent: 3, total: 9 }).error, 'interrupted');
+  assert.equal(downloadOutcome(item, { state: 'cancelled' }), null);
+});
+
+test('失败后又续完：改为传输中，再改为电脑已发完', () => {
+  const failed = { state: 'failed', error: 'not_confirmed' };
+  assert.equal(downloadOutcome(failed, { state: 'active', sent: 1, total: 9 }).state, 'sending');
+  assert.equal(downloadOutcome(failed, { state: 'done', sent: 9, total: 9 }).state, 'sent');
+});
+
+test('电脑端查不到了：失败的保持失败，没有结果的恢复为点下载之前', () => {
+  assert.deepEqual(downloadOutcome({ state: 'failed', error: 'interrupted' }, { state: 'unknown' }),
+    { state: 'failed', error: 'interrupted' });
+  assert.equal(downloadOutcome({ state: 'confirming' }, { state: 'unknown' }), null);
+  assert.deepEqual(downloadOutcome({ state: 'sent' }, { state: 'unknown' }), { state: 'sent' });
+});
+
+test('还没结果的下载不能再点下载', () => {
+  for (const state of ['waiting', 'confirming', 'sending']) assert.equal(downloadBusy({ state }), true, state);
+  for (const item of [undefined, { state: 'sent' }, { state: 'failed' }]) assert.equal(downloadBusy(item), false);
+});
+
+test('全选默认不选下载过的和正在下载的', () => {
+  const songs = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+  const items = new Map([['c', { state: 'sending' }], ['d', { state: 'failed' }]]);
+  assert.deepEqual(selectAll(songs, new Set(['b']), items), ['a', 'd']);
 });

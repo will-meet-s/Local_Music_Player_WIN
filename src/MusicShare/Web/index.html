@@ -40,6 +40,15 @@
         <button id="recompare" type="button" hidden>重新比对</button>
         <p id="compare-progress" hidden></p>
       </div>
+      <div id="own-download" hidden>
+        <p class="note">歌会存到浏览器自己的下载位置，网页不能指定。</p>
+        <p id="quark-note" class="note" hidden>每首歌都要在夸克里点一次确认。</p>
+        <p class="note">「下载过」只代表这个浏览器下载过，手机上删了歌不会更新；电脑地址变化、清除浏览器数据、无痕模式或换浏览器后，会全部显示「未下载」。</p>
+        <button id="select-all" type="button" disabled>全选</button>
+        <button id="download-selected" type="button" disabled>下载所选</button>
+        <p id="download-hint" hidden>传输时请保持亮屏并停在本页</p>
+        <p id="download-message" role="status" hidden></p>
+      </div>
       <p id="songs-message" role="alert" hidden></p>
       <ul id="songs"></ul>
     </section>
