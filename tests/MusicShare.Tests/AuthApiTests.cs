@@ -338,41 +338,93 @@ public sealed class AuthApiTests : ServerFixture
         lock (_log) Assert.Equal(new[] { "关闭" }, _log.Skip(before));
     }
 
-    /// <summary>手写请求：声明的长度和实际发送的长度可以不一样。</summary>
+    /// <summary>
+    /// 请求体发一半就不动：15 秒后结束并关掉连接。否则一台设备不用访问码就能占满全部连接。
+    /// </summary>
+    [Fact]
+    public async Task StalledLoginBody_TimesOutAfter15Seconds_AndTheConnectionIsClosed()
+    {
+        var service = await Started();
+        var before = LogCount;
+        await using var stalled = await RawRequest.Send(service, 100, sent: 16);
+        await WaitUntil(() => _time.HasTimer(TimeSpan.FromSeconds(15)));
+
+        _time.Advance(TimeSpan.FromSeconds(15) - TimeSpan.FromMilliseconds(1));
+        var response = stalled.ReadToClose();
+        Assert.NotSame(response, await Task.WhenAny(response, Task.Delay(300)));
+
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        var (head, body) = await response;
+
+        Assert.StartsWith("HTTP/1.1 408", head);
+        Assert.EndsWith("{\"error\":\"bad_request\"}", body);
+        Assert.Equal(before, LogCount);
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        for (var i = 0; i < 500 && !condition(); i++) await Task.Delay(10);
+        Assert.True(condition());
+    }
+
     private static async Task<(string Head, string Body)> RawLogin(ShareService service, int declared, int sent,
         bool disconnect = false)
     {
-        var url = Url(service);
-        using var client = new TcpClient();
-        await client.ConnectAsync(IPAddress.Loopback, url.Port);
-        await using var tls = new SslStream(client.GetStream(), false, (_, _, _, _) => true);
-        await tls.AuthenticateAsClientAsync("127.0.0.1");
-        var request = $"POST /api/login HTTP/1.1\r\nHost: {url.Authority}\r\nOrigin: https://{url.Authority}\r\n" +
-                      $"X-WMP: 1\r\nContent-Type: application/json\r\nContent-Length: {declared}\r\n\r\n" +
-                      new string(' ', sent);
-        await tls.WriteAsync(Encoding.ASCII.GetBytes(request));
-        await tls.FlushAsync();
-        if (disconnect)
-        {
-            await Task.Delay(200);   // 等服务端开始读请求体
-            client.Client.LingerState = new LingerOption(true, 0);
-            client.Close();
-            return ("", "");
-        }
+        await using var request = await RawRequest.Send(service, declared, sent);
+        if (!disconnect) return await request.ReadToClose();
 
-        var received = new MemoryStream();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        try { await tls.CopyToAsync(received, timeout.Token); }
-        catch (IOException) { /* 回完就复位也可以 */ }
-        var text = Encoding.UTF8.GetString(received.ToArray());
-        var split = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-        return split < 0 ? (text, "") : (text[..split], Unchunk(text[(split + 4)..]));
+        await Task.Delay(200);   // 等服务端开始读请求体
+        request.Reset();
+        return ("", "");
     }
 
-    private static string Unchunk(string body)
+    /// <summary>手写的登录请求：声明的长度和实际发送的长度可以不一样。</summary>
+    private sealed class RawRequest : IAsyncDisposable
     {
-        var start = body.IndexOf('{');
-        var end = body.LastIndexOf('}');
-        return start < 0 || end < start ? body : body[start..(end + 1)];
+        private readonly TcpClient _client = new();
+        private SslStream _tls = null!;
+
+        public static async Task<RawRequest> Send(ShareService service, int declared, int sent)
+        {
+            var url = Url(service);
+            var raw = new RawRequest();
+            await raw._client.ConnectAsync(IPAddress.Loopback, url.Port);
+            raw._tls = new SslStream(raw._client.GetStream(), false, (_, _, _, _) => true);
+            await raw._tls.AuthenticateAsClientAsync("127.0.0.1");
+            var text = $"POST /api/login HTTP/1.1\r\nHost: {url.Authority}\r\nOrigin: https://{url.Authority}\r\n" +
+                       $"X-WMP: 1\r\nContent-Type: application/json\r\nContent-Length: {declared}\r\n\r\n" +
+                       new string(' ', sent);
+            await raw._tls.WriteAsync(Encoding.ASCII.GetBytes(text));
+            await raw._tls.FlushAsync();
+            return raw;
+        }
+
+        /// <summary>读到服务端关掉连接为止，10 秒内没关就失败。</summary>
+        public async Task<(string Head, string Body)> ReadToClose()
+        {
+            var received = new MemoryStream();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try { await _tls.CopyToAsync(received, timeout.Token); }
+            catch (IOException) { /* 回完就复位也可以 */ }
+            var text = Encoding.UTF8.GetString(received.ToArray());
+            var split = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            if (split < 0) return (text, "");
+            var body = text[(split + 4)..];
+            var start = body.IndexOf('{');
+            var end = body.LastIndexOf('}');
+            return (text[..split], start < 0 || end < start ? body : body[start..(end + 1)]);
+        }
+
+        public void Reset()
+        {
+            _client.Client.LingerState = new LingerOption(true, 0);
+            _client.Close();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _tls.DisposeAsync();
+            _client.Dispose();
+        }
     }
 }

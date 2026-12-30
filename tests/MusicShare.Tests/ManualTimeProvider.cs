@@ -12,9 +12,16 @@ internal sealed class ManualTimeProvider : TimeProvider
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         var timer = new ManualTimer(this, callback, state);
-        _timers.Add(timer);
         timer.Change(dueTime, period);
+        // 服务端线程也会建计时器
+        lock (_timers) _timers.Add(timer);
         return timer;
+    }
+
+    /// <summary>有没有正好在 <paramref name="dueIn"/> 之后到点的计时器。用来等服务端开始计时。</summary>
+    public bool HasTimer(TimeSpan dueIn)
+    {
+        lock (_timers) return _timers.Any(t => t.DueAt == _now + dueIn);
     }
 
     public void Advance(TimeSpan by)
@@ -22,7 +29,8 @@ internal sealed class ManualTimeProvider : TimeProvider
         var target = _now + by;
         while (true)
         {
-            var next = _timers.Where(t => t.DueAt <= target).OrderBy(t => t.DueAt).FirstOrDefault();
+            ManualTimer? next;
+            lock (_timers) next = _timers.Where(t => t.DueAt <= target).OrderBy(t => t.DueAt).FirstOrDefault();
             if (next is null) break;
             _now = next.DueAt!.Value;
             next.Fire();

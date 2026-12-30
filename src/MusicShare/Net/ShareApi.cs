@@ -15,8 +15,12 @@ internal sealed class ShareApi
 {
     private const string SessionCookie = "__Host-wmp";
     private static readonly TimeSpan CookieLifetime = TimeSpan.FromDays(30);
+
+    /// <summary>读 JSON 请求体最多等这么久（设计 v1.3.5）。上传文件的请求体不走这里。</summary>
+    private static readonly TimeSpan JsonReadTimeout = TimeSpan.FromSeconds(15);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    private readonly TimeProvider _time;
     private readonly AccessCode _code;
     private readonly SessionStore _sessions = new();
     private readonly LoginLimiter _limiter;
@@ -25,6 +29,7 @@ internal sealed class ShareApi
     public ShareApi(AccessCode code, TimeProvider time, Func<FolderState> folder)
     {
         _code = code;
+        _time = time;
         _limiter = new LoginLimiter(time);
         _folder = folder;
     }
@@ -129,21 +134,40 @@ internal sealed class ShareApi
         }
     }
 
-    /// <returns>请求体不是 <c>{"code":"…"}</c> 时为 null。超过大小上限的异常交给外层处理。</returns>
-    private static async Task<string?> ReadCodeAsync(HttpContext context)
+    /// <returns>请求体不是 <c>{"code":"…"}</c> 时为 null。</returns>
+    private async Task<string?> ReadCodeAsync(HttpContext context)
     {
+        using var document = await ReadJsonAsync(context, _time);
+        return document is { RootElement.ValueKind: JsonValueKind.Object } &&
+               document.RootElement.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String
+            ? code.GetString()
+            : null;
+    }
+
+    /// <summary>
+    /// 读 JSON 请求体。所有读 JSON 的接口都用它：没有时限的话，只发一半的请求一直占着连接，
+    /// 一台设备不用访问码就能占满全部连接，别人打不开网页。
+    /// </summary>
+    /// <returns>请求体不是 JSON 时为 null。</returns>
+    /// <exception cref="Microsoft.AspNetCore.Http.BadHttpRequestException">超时（408）或超过大小上限（413）。</exception>
+    public static async Task<JsonDocument?> ReadJsonAsync(HttpContext context, TimeProvider time)
+    {
+        using var timeout = new CancellationTokenSource(JsonReadTimeout, time);
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, context.RequestAborted);
         try
         {
-            using var document = await JsonDocument.ParseAsync(context.Request.Body,
-                cancellationToken: context.RequestAborted);
-            return document.RootElement.ValueKind == JsonValueKind.Object &&
-                   document.RootElement.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String
-                ? code.GetString()
-                : null;
+            return await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: either.Token);
         }
         catch (JsonException)
         {
             return null;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            // 请求体没读完，这条连接不能再用
+            context.Response.Headers.Connection = "close";
+            throw new Microsoft.AspNetCore.Http.BadHttpRequestException("读请求体超时",
+                StatusCodes.Status408RequestTimeout);
         }
     }
 }
