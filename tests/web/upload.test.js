@@ -280,18 +280,79 @@ test('请求出错后电脑还在处理发完的内容：不取消，一直确�
 });
 
 for (const [result, expected, what] of [['done', 'done', '显示完成'], ['cancelled', undefined, '移出列表']]) {
-  test(`取消时断网超过 60 秒：不能重试；联网后${what}`, async () => {
+  test(`取消时断网超过 60 秒：一直「正在确认结果」，让出队列；联网后${what}`, async () => {
     const page = create();
-    const xhr = await loseAfterAllSent(page, `${result}.mp3`);
-    page.cancel(`${result}.mp3`).click();
-    await until(() => page.state(`${result}.mp3`) === 'failed', '60 秒后失败');
-    assert.equal(page.retry(`${result}.mp3`).hidden, true);
-    assert.equal(page.retryAll.hidden, true);
+    const name = `${result}.mp3`;
+    const xhr = await loseAfterAllSent(page, name);
+    const from = realNow();
+    page.cancel(name).click();
+    page.add('next.mp3');
+    // 后面的文件轮到了，说明这一项放行了
+    await until(() => page.state('next.mp3') === 'failed', '后面的文件接着处理');
+    assert.ok(realNow() - from > 400, '不到 60 秒不能放行');
+    assert.equal(page.state(name), 'confirming');
+    assert.equal(page.retry(name).hidden, true);
+    assert.equal(page.queue.unresolved(), true);
 
     computer.offline = false;
     computer.transfers.get(xhr.id).state = result;
     await page.queue.recover();
-    assert.equal(page.state(`${result}.mp3`), expected);
-    assert.equal(puts(`${result}.mp3`), 1);
+    assert.equal(page.state(name), expected);
+    assert.equal(puts(name), 1);
   });
 }
+
+test('请求还在、电脑还在收：保持「传输中」并可取消；查不到时才是「正在确认结果」', async () => {
+  const page = create();
+  page.add('slow.mp3');
+  const xhr = await sent(1);
+  // 网速慢时浏览器先报告 100%
+  xhr.progress(100);
+  await pause(150);
+  assert.equal(page.state('slow.mp3'), 'sending');
+  assert.equal(page.cancel('slow.mp3').hidden, false);
+
+  computer.offline = true;
+  await until(() => page.state('slow.mp3') === 'confirming', '正在确认结果');
+  computer.offline = false;
+  await until(() => page.state('slow.mp3') === 'sending', '改回传输中');
+
+  page.cancel('slow.mp3').click();
+  await until(() => page.state('slow.mp3') === undefined, '移出列表');
+  assert.equal(computer.transfers.get(xhr.id).state, 'cancelled');
+});
+
+test('发完后断网，断网时点「重试」：不另传；联网后查到已收下就是完成', async () => {
+  const page = create();
+  const xhr = await loseAfterAllSent(page, 'kept.mp3');
+  await until(() => page.state('kept.mp3') === 'failed', '60 秒后失败');
+
+  page.retry('kept.mp3').click();
+  await until(() => page.state('kept.mp3') === 'failed', '仍是失败');
+  page.retryAll.click();
+  await until(() => page.state('kept.mp3') === 'failed', '仍是失败');
+  await pause(50);
+  assert.equal(uploads.length, 1);
+  assert.equal(page.queue.unresolved(), true);
+
+  computer.offline = false;
+  computer.transfers.get(xhr.id).state = 'done';
+  await page.queue.recover();
+  assert.equal(page.state('kept.mp3'), 'done');
+  assert.equal(uploads.length, 1);
+});
+
+test('没发完就断的，断网时点「重试」：联网后再点，仍先取消旧编号', async () => {
+  const page = create();
+  await interrupt(page, 'again.mp3');
+  computer.offline = true;
+  page.retry('again.mp3').click();
+  await until(() => page.state('again.mp3') === 'failed', '仍是失败');
+  assert.equal(uploads.length, 1);
+
+  computer.offline = false;
+  computer.log.length = 0;
+  page.retry('again.mp3').click();
+  await sent(2);
+  assert.deepEqual(computer.log, ['cancel again.mp3', 'put again.mp3']);
+});

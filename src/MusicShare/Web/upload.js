@@ -27,8 +27,7 @@ export function createUploads({ list, hint, retryAll, onUnauthorized }) {
     return node;
   }
 
-  // 用户取消过、只是结果还不明的，不给重试（FR-017）
-  const retryable = (item) => item.state === 'failed' && !item.cancelled;
+  const retryable = (item) => item.state === 'failed';
 
   function renderRetryAll() {
     retryAll.hidden = !items.some(retryable);
@@ -89,6 +88,7 @@ export function createUploads({ list, hint, retryAll, onUnauthorized }) {
       waitingForSlot: false,
       removed: false,
       cancelling: null,
+      // 取消过、结果还不明
       cancelled: false,
       unresolved: false,
       discarding: null,
@@ -240,7 +240,8 @@ export function createUploads({ list, hint, retryAll, onUnauthorized }) {
             settle(outcome);
             xhr.abort();
           } else {
-            set(item, 'confirming');
+            // 网速慢时浏览器先报告发完，电脑其实还在收：保持「传输中」，可以取消。查不到才是结果不明（v1.3.12）
+            set(item, outcome ? 'sending' : 'confirming');
           }
         }, pollInterval);
       };
@@ -315,10 +316,9 @@ export function createUploads({ list, hint, retryAll, onUnauthorized }) {
       set(item, 'confirming');
       for (;;) {
         if (giveUp(reply, asked)) {
-          // 一直连不上：先让后面的文件继续
+          // 一直连不上：让后面的文件继续。取消的不显示为失败（FR-017），联网后再定
           item.cancelled = true;
           item.unresolved = true;
-          fail(item, 'network');
           break;
         }
         await delay(pollInterval);
@@ -340,18 +340,21 @@ export function createUploads({ list, hint, retryAll, onUnauthorized }) {
   // 重试前先让旧编号作废：放出名额和预留空间；电脑已经收下的不重传（设计 4.11）
   function retry(item) {
     if (!retryable(item)) return;
-    const old = item.id;
-    Object.assign(item, {
-      id: null, sent: 0, allSent: false, unresolved: false, waitingForSlot: false, stop: new AbortController(),
-    });
-    if (old !== null) item.discarding = discard(item, old);
+    Object.assign(item, { unresolved: false, waitingForSlot: false, stop: new AbortController() });
+    if (item.id !== null) item.discarding = discard(item);
     set(item, 'waiting');
     pump();
   }
 
-  async function discard(item, old) {
-    const reply = await cancelTransfer(old);
-    if (reply.state === 'done' && !item.removed) set(item, 'done');
+  async function discard(item) {
+    const reply = await cancelTransfer(item.id);
+    if (item.removed) return;
+    if (reply.state === 'done') set(item, 'done');
+    else if (reply.error === 'network') {
+      // 电脑可能早已收下：留着旧编号和「发完没有」，联网后照常查，不另传一份（v1.3.12）
+      item.unresolved = true;
+      fail(item, 'network');
+    }
   }
 
   // 联网后问清结果不明的一项（设计 4.11、v1.3.8）
@@ -367,7 +370,7 @@ export function createUploads({ list, hint, retryAll, onUnauthorized }) {
         return null;
       }
       // 正在确认时又连不上了：同样有 60 秒上限
-      if (item.giveUp(reply, asked) && item.state === 'confirming') fail(item, 'network');
+      if (item.giveUp(reply, asked) && item.state === 'confirming' && !item.cancelled) fail(item, 'network');
       return outcomeOf(reply);
     };
 
