@@ -11,26 +11,36 @@ async function request(path, options) {
   return toReply(response.status, await response.json().catch(() => null));
 }
 
+// 超时或 signal 触发时中止。不用 AbortSignal.any：iOS 17.4 以前的 Safari 没有
+async function requestWithin(ms, path, options, signal) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, ms);
+  signal?.addEventListener('abort', abort);
+  if (signal?.aborted) abort();
+  try {
+    return await request(path, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
 export function checkUpload(name, size, sha256, signal) {
-  return request('/api/uploads/check', {
+  // 电脑可能要现算 2 GB 文件的哈希（设计 4.9）
+  return requestWithin(120000, '/api/uploads/check', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-WMP': '1' },
     body: JSON.stringify({ name, size, sha256 }),
-    // 电脑可能要现算 2 GB 文件的哈希（设计 4.9）
-    signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
-  });
+  }, signal);
 }
 
 export function getTransfer(id) {
-  return request(`/api/transfers/${id}`, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+  return requestWithin(5000, `/api/transfers/${id}`, { cache: 'no-store' });
 }
 
 export function cancelTransfer(id) {
-  return request(`/api/transfers/${id}/cancel`, {
-    method: 'POST',
-    headers: { 'X-WMP': '1' },
-    signal: AbortSignal.timeout(5000),
-  });
+  return requestWithin(5000, `/api/transfers/${id}/cancel`, { method: 'POST', headers: { 'X-WMP': '1' } });
 }
 
 export function getState() {

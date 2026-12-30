@@ -23,7 +23,7 @@ internal static class FileNames
         foreach (var rune in name.EnumerateRunes())
         {
             // 半个代理字符会被读成 U+FFFD，可以照常当文件名
-            if (Rune.IsControl(rune) || IsBidiControl(rune.Value)) continue;
+            if (Rune.IsControl(rune) || IsBidiControl(rune.Value) || IsNoncharacter(rune.Value)) continue;
             builder.Append(rune.Value is '<' or '>' or ':' or '"' or '|' or '?' or '*' ? "_" : rune.ToString());
         }
         name = builder.ToString().Normalize(NormalizationForm.FormC).TrimEnd('.', ' ');
@@ -61,6 +61,9 @@ internal static class FileNames
         }
         return stem + suffix;
     }
+
+    /// <summary>Unicode 非字符。留着的话下面的归一化会抛异常。</summary>
+    private static bool IsNoncharacter(int c) => c is >= 0xFDD0 and <= 0xFDEF || (c & 0xFFFE) == 0xFFFE;
 
     private static bool IsBidiControl(int c) =>
         c is 0x061C or 0x200E or 0x200F or (>= 0x202A and <= 0x202E) or (>= 0x2066 and <= 0x2069);

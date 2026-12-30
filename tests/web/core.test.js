@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf } from '../../src/MusicShare/Web/core.js';
+import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf, sendOutcome } from '../../src/MusicShare/Web/core.js';
 
 test('访问码必须是 6 位半角数字', () => {
   assert.equal(isAccessCode('482913'), true);
@@ -89,9 +89,21 @@ test('按电脑端记录的传输结果决定结局', () => {
   assert.deepEqual(outcomeOf({ state: 'failed', error: 'folder_switched' }),
     { state: 'failed', error: 'folder_switched' });
   assert.deepEqual(outcomeOf({ state: 'failed' }), { state: 'failed', error: 'network' });
+  // 名额满被拒绝：回到等待，不算失败
+  assert.deepEqual(outcomeOf({ state: 'failed', error: 'busy' }), { state: 'busy' });
   assert.deepEqual(outcomeOf({ error: 'unknown_transfer' }), { state: 'failed', error: 'network' });
   assert.equal(formatSize(512), '512 B');
   assert.equal(formatSize(2048), '2 KB');
   assert.equal(formatSize(5 * 1024 * 1024), '5.0 MB');
   assert.equal(formatSize(2147483648), '2.00 GB');
+});
+
+test('上传请求收到回应后的结局', () => {
+  assert.deepEqual(sendOutcome(toReply(200, { result: 'saved' })), { state: 'done' });
+  assert.deepEqual(sendOutcome(toReply(503, { error: 'busy' })), { state: 'busy' });
+  assert.deepEqual(sendOutcome(toReply(409, { error: 'cancelled' })), { state: 'removed' });
+  assert.deepEqual(sendOutcome(toReply(507, { error: 'disk_full' })), { state: 'failed', error: 'disk_full' });
+  assert.deepEqual(sendOutcome(toReply(415, { error: 'unsupported_type' })), { state: 'skipped', error: 'unsupported_type' });
+  // 浏览器用同一个编号自动重发时得到 bad_request：不能直接判失败，要按编号问电脑端
+  assert.equal(sendOutcome(toReply(400, { error: 'bad_request' })), null);
 });

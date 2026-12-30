@@ -1,6 +1,6 @@
 // 上传队列：一次传一个（设计 4.3）。状态文字和判断在 core.js
 import { cancelTransfer, checkUpload, getTransfer } from './api.js';
-import { canCancel, formatSize, outcomeOf, skipReason, stateForError, toReply, uploadText } from './core.js';
+import { canCancel, formatSize, outcomeOf, sendOutcome, skipReason, stateForError, toReply, uploadText } from './core.js';
 import { keepAwake } from './wakelock.js';
 
 const idleTimeout = 30000;
@@ -68,6 +68,9 @@ export function createUploads({ list, hint, onUnauthorized }) {
       state: 'waiting',
       error: null,
       id: null,
+      // 算过的哈希留着，等名额时不用重算
+      sha256: null,
+      waitingForSlot: false,
       removed: false,
       cancelling: null,
       stop: new AbortController(),
@@ -107,27 +110,36 @@ export function createUploads({ list, hint, onUnauthorized }) {
     hint.hidden = true;
   }
 
+  // 电脑端名额满了：保持「等待」，过一会儿再试（设计 4.3）
+  async function waitForSlot(item) {
+    item.waitingForSlot = true;
+    set(item, 'waiting');
+    await delay(busyDelay);
+  }
+
   // 返回时这一项已经有结局或被移走；仍是 waiting 表示要再试一次
   async function run(item) {
-    set(item, 'comparing');
-    let reply = await checkUpload(item.file.name, item.size, null, item.stop.signal);
+    // 等名额期间反复试的时候一直显示「等待」
+    if (!item.waitingForSlot) set(item, 'comparing');
+    let reply = await checkUpload(item.file.name, item.size, item.sha256, item.stop.signal);
     if (!item.removed && reply.result === 'need_hash') {
+      set(item, 'comparing');
       const hashed = await hash(item);
       if (item.removed) return;
       if (hashed.error) return fail(item, hashed.error);
-      reply = await checkUpload(item.file.name, item.size, hashed.sha256, item.stop.signal);
+      item.sha256 = hashed.sha256;
+      reply = await checkUpload(item.file.name, item.size, item.sha256, item.stop.signal);
     }
     if (item.removed) return;
+    if (reply.error === 'busy') return waitForSlot(item);
     if (reply.error) return fail(item, reply.error);
     if (reply.result === 'exists') return set(item, 'done');
 
     const outcome = await send(item);
     // 正在取消时，结局由取消的回应决定
     if (item.cancelling) await item.cancelling;
-    else if (outcome.state === 'busy') {
-      set(item, 'waiting');
-      await delay(busyDelay);
-    } else finish(item, outcome);
+    else if (outcome.state === 'busy') await waitForSlot(item);
+    else finish(item, outcome);
   }
 
   function hash(item) {
@@ -204,11 +216,9 @@ export function createUploads({ list, hint, onUnauthorized }) {
         } catch {
           // 不是 JSON 时按未知错误处理
         }
-        const reply = toReply(xhr.status, body);
-        if (reply.error === 'busy') settle({ state: 'busy' });
-        else if (reply.error === 'cancelled') settle({ state: 'removed' });
-        else if (reply.error) settle({ state: stateForError(reply.error), error: reply.error });
-        else settle({ state: 'done' });
+        const outcome = sendOutcome(toReply(xhr.status, body));
+        if (outcome) settle(outcome);
+        else ask();
       };
       xhr.onerror = ask;
       xhr.onabort = () => {

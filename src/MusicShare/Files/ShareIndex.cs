@@ -8,6 +8,7 @@ internal static class ShareIndex
     /// <summary>
     /// 和曲库扫描看到的一样（扩展名、跳过隐藏和系统目录），另外不跟链接走（设计 5.4）。
     /// 按 <c>LinkTarget</c> 判断而不是 ReparsePoint 属性，否则 OneDrive 里的歌会被误排除。
+    /// 只有带这个属性的才读 <c>LinkTarget</c>：Windows 上读它要打开文件，歌多或网络盘上很慢。
     /// </summary>
     public static IEnumerable<FileInfo> AudioFiles(string folder)
     {
@@ -28,7 +29,7 @@ internal static class ShareIndex
 
             foreach (var entry in entries)
             {
-                if (entry.LinkTarget is not null) continue;
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 && entry.LinkTarget is not null) continue;
                 if (entry is FileInfo file)
                 {
                     if (LibraryScanner.SupportedExtensions.Contains(file.Extension)) yield return file;

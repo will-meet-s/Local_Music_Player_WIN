@@ -108,7 +108,8 @@ internal sealed class UploadApi
         {
             return failure;
         }
-        return Reply.Ok(new { result = "send" });
+        // 名额满时现在就说，让网页等着，不要白传一遍内容
+        return _transfers.IsFull ? Reply.Busy : Reply.Ok(new { result = "send" });
     }
 
     private async Task UploadAsync(HttpContext context)
@@ -133,23 +134,34 @@ internal sealed class UploadApi
                 await Reply.Cancelled.WriteAsync(context);
                 return;
             case RegisterResult.Busy:
-                await Reply.Of(StatusCodes.Status503ServiceUnavailable, "busy").WriteAsync(context);
+                await Reply.Busy.WriteAsync(context);
                 return;
             case RegisterResult.Duplicate:
                 await Reply.BadRequest.WriteAsync(context);
                 return;
         }
 
+        Reply? reply;
+        try
+        {
+            reply = await ReceiveAsync(context, transfer!, name, length);
+        }
+        finally
+        {
+            // 登记之后不论哪里出错都要走到这里，否则名额一直占着
+            _transfers.End(transfer!);
+        }
         // 回应之前临时文件已经处理完、名额已经释放
-        var reply = await ReceiveAsync(context, transfer!, FileNames.Clean(name), length);
         if (reply is null) context.Abort();
         else await reply.WriteAsync(context);
     }
 
     /// <returns>要直接断开连接时为 null。</returns>
-    private async Task<Reply?> ReceiveAsync(HttpContext context, Transfer transfer, string name, long length)
+    private async Task<Reply?> ReceiveAsync(HttpContext context, Transfer transfer, string rawName, long length)
     {
+        var name = FileNames.Clean(rawName);
         var folder = _folder();
+        var received = false;
         UploadPart? part = null;
         UploadStore.Reservation? space = null;
         try
@@ -163,12 +175,18 @@ internal sealed class UploadApi
             // 只有这个接口放开到 2 GB
             context.Features.Get<IHttpMaxRequestBodySizeFeature>()!.MaxRequestBodySize = UploadStore.MaxFileSize;
 
-            using var idle = new CancellationTokenSource(IdleTimeout, _time);
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(
-                transfer.Abort.Token, folder.Replaced, context.RequestAborted, idle.Token);
-
-            var sha256 = await CopyAsync(context.Request.Body, part.Stream, transfer, space, length, idle, stop.Token);
-            idle.CancelAfter(Timeout.InfiniteTimeSpan);
+            // 用户取消、换文件夹、关闭功能：任何时候都停下
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(transfer.Abort.Token, folder.Replaced);
+            string sha256;
+            using (var idle = new CancellationTokenSource(IdleTimeout, _time))
+            using (var receiving = CancellationTokenSource.CreateLinkedTokenSource(
+                       stop.Token, context.RequestAborted, idle.Token))
+            {
+                sha256 = await CopyAsync(context.Request.Body, part.Stream, transfer, space, length, idle,
+                    receiving.Token);
+            }
+            // 从这里起内容已经全部收到，断网不再让它作废：查重可能要很久，网页连上后按编号查结果
+            received = true;
             if (part.Stream is FileStream file) file.Flush(flushToDisk: true);
             await part.Stream.DisposeAsync();
 
@@ -194,8 +212,9 @@ internal sealed class UploadApi
             _transfers.Fail(transfer, null);
             return null;
         }
-        catch (Exception e) when (FolderFailure(e, folder.Path) is { } failure &&
-                                  !context.RequestAborted.IsCancellationRequested)
+        // 收内容时对方断开引起的异常不算文件夹的问题
+        catch (Exception e) when ((received || !context.RequestAborted.IsCancellationRequested) &&
+                                  FolderFailure(e, folder.Path) is { } failure)
         {
             return Fail(transfer, failure);
         }
@@ -208,7 +227,6 @@ internal sealed class UploadApi
             }
             space?.Dispose();
             _hashes.Save();
-            _transfers.End(transfer);
         }
     }
 
@@ -309,6 +327,7 @@ internal sealed class UploadApi
         public static Reply Ok(object body) => new(StatusCodes.Status200OK, body);
 
         public static readonly Reply BadRequest = Of(StatusCodes.Status400BadRequest, "bad_request");
+        public static readonly Reply Busy = Of(StatusCodes.Status503ServiceUnavailable, "busy");
         public static readonly Reply Cancelled = Of(StatusCodes.Status409Conflict, "cancelled");
         public static readonly Reply FolderSwitched = Of(StatusCodes.Status409Conflict, "folder_switched");
         public static readonly Reply DiskFull = Of(StatusCodes.Status507InsufficientStorage, "disk_full");

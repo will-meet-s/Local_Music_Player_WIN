@@ -15,16 +15,19 @@ public sealed class UploadTests : ServerFixture
     private long _free = long.MaxValue / 2;
     private int? _writeError;
     private bool _readOnly;
+    private bool _brokenFreeSpace;
+    private SlowCloseStream? _slowClose;
 
     /// <summary>开启并登录。</summary>
     private async Task<(ShareService Service, Browser Browser)> Ready()
     {
         var service = Create(e =>
         {
-            e.FreeSpace = _ => _free;
+            e.FreeSpace = _ => _brokenFreeSpace ? throw new InvalidOperationException() : _free;
             e.CreatePart = path =>
                 _readOnly ? throw new UnauthorizedAccessException()
                 : _writeError is { } code ? new FailingStream(UploadStore.OpenNewFile(path), code)
+                : _slowClose is { } slow ? slow.Wrap(UploadStore.OpenNewFile(path))
                 : UploadStore.OpenNewFile(path);
         });
         Assert.Equal(ShareStartError.None, await service.StartAsync(_music.Path));
@@ -294,6 +297,10 @@ public sealed class UploadTests : ServerFixture
     [InlineData("a<b>c?.mp3", "a_b_c_.mp3")]
     [InlineData("尾点.mp3.", "尾点.mp3")]
     [InlineData("x\0.mp3", "x.mp3")]
+    // Unicode 非字符：归一化时会抛异常
+    [InlineData("a\uFFFE.mp3", "a.mp3")]
+    [InlineData("b\uFDD0c.mp3", "bc.mp3")]
+    [InlineData("d\U0001FFFF.mp3", "d.mp3")]
     public async Task HostileNames_StayInsideTheFolder(string name, string saved)
     {
         var (_, browser) = await Ready();
@@ -532,9 +539,21 @@ public sealed class UploadTests : ServerFixture
         for (var i = 0; i < 8; i++) running.Add(await HalfUpload(service, browser, name: $"{i}.mp3"));
         await WaitUntil(() => service.Snapshot.ActiveTransfers == 8);
 
-        Assert.Equal(Error(HttpStatusCode.ServiceUnavailable, "busy"), await browser.Upload("x.mp3", Bytes(10, 1)));
+        var refused = Browser.NewId();
+        Assert.Equal(Error(HttpStatusCode.ServiceUnavailable, "busy"), await browser.Upload("x.mp3", Bytes(10, 1), refused));
+        // 回应可能因为连接被重置而收不到，编号要能查到原因；不占名额
+        Assert.Equal(Ok("{\"state\":\"failed\",\"error\":\"busy\"}"), await Status(browser, refused));
+        Assert.Equal(8, service.Snapshot.ActiveTransfers);
+        // 要传的在检查时就挡住，不用白传；电脑上已经有的照常回答
+        Assert.Equal(Error(HttpStatusCode.ServiceUnavailable, "busy"), await Check(browser, "x.mp3", 10));
+        Put("old.mp3", Bytes(77, 7));
+        Assert.Equal(Ok("{\"result\":\"exists\"}"), await Check(browser, "y.mp3", 77, Sha(Bytes(77, 7))));
+        File.Delete(InMusic("old.mp3"));
 
         await Cancel(browser, running[0].Id);
+        Assert.Equal(Ok("{\"result\":\"send\"}"), await Check(browser, "x.mp3", 10));
+        // 浏览器可能拿同一个编号自动重发
+        Assert.Equal(Error(HttpStatusCode.BadRequest, "bad_request"), await browser.Upload("x.mp3", Bytes(10, 1), refused));
         Assert.Equal(HttpStatusCode.OK, (await browser.Upload("x.mp3", Bytes(10, 1))).Status);
 
         foreach (var (request, id) in running)
@@ -696,6 +715,87 @@ public sealed class UploadTests : ServerFixture
         Assert.Equal(0, process.ExitCode);
     }
 
+    /// <summary>登记之后不论哪里出错，名额都要还回来。</summary>
+    [Fact]
+    public async Task FailureAfterRegistering_StillReleasesTheSlot()
+    {
+        var (service, browser) = await Ready();
+        _brokenFreeSpace = true;
+        for (var i = 0; i < 9; i++)
+            Assert.Equal(HttpStatusCode.InternalServerError, (await browser.Upload("a.mp3", Bytes(10, 1))).Status);
+        _brokenFreeSpace = false;
+
+        Assert.Equal(HttpStatusCode.OK, (await browser.Upload("a.mp3", Bytes(10, 1))).Status);
+        await WaitUntil(() => service.Snapshot.ActiveTransfers == 0);
+    }
+
+    /// <summary>内容已经全部收到、还在收尾时发生的事。</summary>
+    private async Task<(ShareService Service, Browser Browser, RawRequest Request, string Id)> Received()
+    {
+        var (service, browser) = await Ready();
+        _slowClose = new SlowCloseStream();
+        var id = Browser.NewId();
+        var request = await RawRequest.Send(service, $"PUT /api/uploads/{id}?name=a.mp3", 1000, Bytes(1000, 1),
+            browser.Cookie);
+        await _slowClose.Reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        return (service, browser, request, id);
+    }
+
+    [Fact]
+    public async Task DisconnectAfterEverythingArrived_StillSavesTheFile()
+    {
+        var (service, browser, request, id) = await Received();
+
+        request.Reset();
+        await Task.Delay(500);   // 等服务端发现连接断了
+        _slowClose!.Release.SetResult();
+
+        await WaitUntil(async () => (await Status(browser, id)).Body.Contains("saved"));
+        Assert.Equal(Bytes(1000, 1), File.ReadAllBytes(InMusic("a.mp3")));
+        await WaitUntil(() => service.Snapshot.ActiveTransfers == 0);
+        Assert.Equal(new[] { "a.mp3" }, Files());
+    }
+
+    [Theory]
+    [InlineData("cancel")]
+    [InlineData("switch")]
+    [InlineData("off")]
+    public async Task AfterEverythingArrived_CancelSwitchAndTurningOff_StillStopIt(string how)
+    {
+        using var other = new TempFolder();
+        var (service, browser, request, id) = await Received();
+        await using var _ = request;
+
+        var stopping = how switch
+        {
+            "cancel" => Cancel(browser, id),
+            "switch" => service.SwitchFolderAsync(other.Path),
+            _ => service.StopAsync()
+        };
+        await Task.Delay(300);
+        _slowClose!.Release.SetResult();
+        await stopping;
+
+        await WaitUntil(() => service.Snapshot.ActiveTransfers == 0);
+        await WaitUntil(() => Files().Length == 0);
+        Assert.Empty(Directory.GetFiles(other.Path, "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>链接指到的歌不在音乐文件夹里，查重时不能算进去。</summary>
+    [Fact]
+    public async Task LinkedFoldersAreNotSearched()
+    {
+        using var outside = new TempFolder();
+        var data = Bytes(5000, 1);
+        File.WriteAllBytes(Path.Combine(outside.Path, "外部.mp3"), data);
+        var link = InMusic("link");
+        Link(link, outside.Path);
+        var (_, browser) = await Ready();
+
+        Assert.Equal(Ok("{\"result\":\"send\"}"), await Check(browser, "a.mp3", data.Length));
+        Directory.Delete(link);
+    }
+
     /// <summary>TC-750-059、060。</summary>
     [Fact]
     public async Task SeveralDevicesAtOnce_KeepOneCopyOfTheSameContent_AndAllOfDifferentOnes()
@@ -788,6 +888,32 @@ public sealed class UploadTests : ServerFixture
         await browser.Upload("秘密歌名.mp3", Bytes(20, 2));
 
         lock (_log) Assert.DoesNotContain(_log, line => line.Contains("秘密歌名"));
+    }
+
+    /// <summary>关临时文件时停住，模拟收尾很久。</summary>
+    private sealed class SlowCloseStream : MemoryStream
+    {
+        private Stream? _file;
+
+        public TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Stream Wrap(Stream file)
+        {
+            _file = file;
+            return this;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            _file!.WriteAsync(buffer, cancellationToken);
+
+        public override async ValueTask DisposeAsync()
+        {
+            Reached.TrySetResult();
+            await Release.Task;
+            await _file!.DisposeAsync();
+        }
     }
 
     private sealed class FailingStream : MemoryStream

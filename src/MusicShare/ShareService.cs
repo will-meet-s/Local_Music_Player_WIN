@@ -192,6 +192,8 @@ public sealed class ShareService : IAsyncDisposable
             if (string.Equals(next, session.Folder.Path, StringComparison.OrdinalIgnoreCase)) return;
 
             var available = await FolderExistsAsync(next).ConfigureAwait(false);
+            // 先清掉新文件夹里的遗留，再切过去：反过来可能删掉刚开始的上传
+            await Task.Run(() => UploadStore.Cleanup(next)).ConfigureAwait(false);
             // 访问码和会话不变（设计 4.8）
             SharedFolder old;
             lock (_sync)
@@ -201,7 +203,6 @@ public sealed class ShareService : IAsyncDisposable
             }
             // 传到旧文件夹的上传中断，各自删掉临时文件
             old.Replace();
-            await Task.Run(() => UploadStore.Cleanup(next)).ConfigureAwait(false);
             Update(s => s with { FolderAvailable = available });
             Report("切换文件夹");
         }

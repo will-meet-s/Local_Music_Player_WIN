@@ -73,6 +73,12 @@ internal sealed class TransferRegistry
         get { lock (_sync) return _active; }
     }
 
+    /// <summary>名额是不是已经占满。</summary>
+    public bool IsFull
+    {
+        get { lock (_sync) return _active >= MaxActive; }
+    }
+
     public static bool IsId(string? id) =>
         id is { Length: 32 } && id.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
@@ -86,7 +92,15 @@ internal sealed class TransferRegistry
                 return existing.Session == session && existing.State == TransferState.Cancelled
                     ? RegisterResult.Cancelled
                     : RegisterResult.Duplicate;
-            if (_active >= MaxActive) return RegisterResult.Busy;
+            if (_active >= MaxActive)
+            {
+                // 内容没收完就回 503 时连接会被重置，网页多半收不到。记下来让它能按编号查到原因，不占名额
+                var refused = new Transfer(id, session, total)
+                    { State = TransferState.Failed, Error = "busy", EndedAt = _time.GetUtcNow() };
+                refused.Ended.SetResult();
+                _transfers.Add(id, refused);
+                return RegisterResult.Busy;
+            }
 
             transfer = new Transfer(id, session, total);
             _transfers.Add(id, transfer);
@@ -115,6 +129,7 @@ internal sealed class TransferRegistry
     {
         Transfer? transfer;
         var abort = false;
+        var committing = false;
         lock (_sync)
         {
             Trim();
@@ -131,10 +146,14 @@ internal sealed class TransferRegistry
                 transfer.State = TransferState.Cancelled;
                 abort = true;
             }
+            committing = transfer.State == TransferState.Committing;
         }
         if (abort) transfer.Abort.Cancel();
-        // 回应取消时临时文件应当已经删掉。处理方卡住时不让取消请求跟着卡住
-        await Task.WhenAny(transfer.Ended.Task, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
+
+        // 收尾中的结果还没定：文件可能存下来，多久都要等到结束，不能先回「已取消」
+        if (committing) await transfer.Ended.Task.ConfigureAwait(false);
+        // 已经取消的：回应时临时文件应当已经删掉，但处理方卡住时不让取消请求跟着卡住
+        else await Task.WhenAny(transfer.Ended.Task, Task.Delay(TimeSpan.FromSeconds(5), _time)).ConfigureAwait(false);
         return transfer;
     }
 

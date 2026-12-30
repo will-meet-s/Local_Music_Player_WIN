@@ -72,7 +72,19 @@ export function outcomeOf(reply) {
   if (reply.state === 'done') return { state: 'done' };
   if (reply.state === 'active') return { state: 'active' };
   if (reply.state === 'cancelled') return { state: 'removed' };
+  // 名额满时被拒绝的：回到等待，稍后再试
+  if (reply.state === 'failed' && reply.error === 'busy') return { state: 'busy' };
   // 没有电脑端给出的原因，就是传输中断
   const error = reply.state === 'failed' && reply.error ? reply.error : 'network';
   return { state: stateForError(error), error };
+}
+
+// 上传请求收到回应后的结局。null 表示回应说明不了结果，要按编号问电脑端
+export function sendOutcome(reply) {
+  // 连接被重置后浏览器可能用同一个编号自动重发，得到 bad_request
+  if (reply.error === 'bad_request') return null;
+  if (reply.error === 'busy') return { state: 'busy' };
+  if (reply.error === 'cancelled') return { state: 'removed' };
+  if (reply.error) return { state: stateForError(reply.error), error: reply.error };
+  return { state: 'done' };
 }
