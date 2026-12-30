@@ -114,11 +114,15 @@ test('TC-750-098 断网后恢复（上传，和直接存入）', async (t) => {
   const files = [await data.B(work.client), await data.G1(work.client)];
   await local.download(page, small);
   await local.show(page, small, local.saved);
-  Object.assign(relay, { uploadRate: 60e6, downloadRate: 60e6 });
+  Object.assign(relay, { uploadRate: 30e6, downloadRate: 30e6 });
   await upload(page, ...files);
   await uploaded(page, A);
+  // 上传前要先算 1 GB 的哈希，慢的机器上要很久。上传真正开始了再下载，断网时两个才都还在传
+  await progress(page, 'uploads', G1, 10, 180000);
   await local.download(page, G2);
-  await Promise.all([progress(page, 'uploads', G1, 30), progress(page, 'songs', G2, 30)]);
+  await progress(page, 'songs', G2, 30);
+  await progress(page, 'uploads', G1, 30);
+  assert.match((await row(page, 'songs', G2)).status, /^传输中/, '断网前下载已经结束，这次结果不算');
   relay.cut();
 
   await status(page, 'uploads', G1, interrupted, 15000);
@@ -205,7 +209,8 @@ test('TC-750-147 传输数超过上限', async (t) => {
   }
   const host = await startHost(t, work);
   const relay = await startRelay(t);
-  Object.assign(relay, { uploadRate: 10e6, downloadRate: 10e6 });
+  // 每个要 50 秒：上传要先算哈希，开始得晚，等它们都开始时先开始的还不能传完
+  Object.assign(relay, { uploadRate: 2e6, downloadRate: 2e6 });
   const pages = [];
   for (const _ of numbers) {
     const { page } = await connect(t, host, { relay, kind: 'chrome' });
@@ -224,8 +229,9 @@ test('TC-750-147 传输数超过上限', async (t) => {
   await until('8 个在传、2 个等待', async () => {
     const now = await texts();
     return now.filter((s) => s.startsWith('传输中')).length === 8 && now.filter((s) => s === '等待').length === 2;
-  }, { seen: texts });
+  }, { timeout: 45000, seen: texts });
   assert.equal((await host.command('snapshot')).activeTransfers, 8);
+  Object.assign(relay, { uploadRate: null, downloadRate: null });
   await until('全部完成', async () => {
     const now = await texts();
     assert.ok(now.every((s) => !s.startsWith('失败')), JSON.stringify(now));
