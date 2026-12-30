@@ -3,6 +3,8 @@ body {
   font-family: system-ui, sans-serif;
   color: #1b1b1f;
   background: #f7f7f9;
+  /* 文件名、文件夹名可能很长又没有空格，哪里都要能换行，页面不能被撑宽（FR-014） */
+  overflow-wrap: anywhere;
 }
 
 main {
@@ -61,6 +63,12 @@ h2 {
   display: block;
 }
 
+/* 系统的「选择文件」按钮默认只有二十几像素高 */
+.pick input::file-selector-button {
+  min-height: 44px;
+  font: inherit;
+}
+
 .pick input {
   padding: 0.5rem 0;
   border: 0;
@@ -85,7 +93,6 @@ li {
 
 li .name {
   flex: 1 1 100%;
-  overflow-wrap: anywhere;
 }
 
 li .size,
@@ -94,12 +101,9 @@ li .subfolder,
   color: #5f5f68;
 }
 
-li .subfolder {
-  overflow-wrap: anywhere;
-}
-
+/* 子文件夹名长时，状态换到下一行，不挤成一个字宽的窄列 */
 li .status {
-  flex: 1;
+  flex: 1 1 10rem;
 }
 
 li progress {
