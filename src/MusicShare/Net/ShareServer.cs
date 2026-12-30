@@ -113,6 +113,8 @@ internal sealed class ShareServer : IAsyncDisposable
             // 只监听 IPv4
             kestrel.Listen(IPAddress.Any, port, listen =>
             {
+                // 只能用 HTTP/1.1：DownloadApi 靠「套接字可读但没有字节」判断对方断开。
+                // HTTP/2 下客户端在下载途中会发数据，可能误判成断开（设计 v1.3.10）
                 listen.Protocols = HttpProtocols.Http1;
                 // 必须在 UseHttps 之前：没通过的来源连握手都做不了
                 listen.Use(next => connection => gate.RunAsync(connection, next));

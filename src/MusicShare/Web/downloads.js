@@ -91,8 +91,8 @@ export function createDownloads({ hint, onChange, onMessage, onUnauthorized }) {
       return;
     }
     Object.assign(item, outcome);
-    // 电脑端不会再有变化
-    if (result.state === 'unknown' || result.state === 'failed') {
+    // 电脑端没有记录了才停止查。failed 还可能变：文件夹恢复后浏览器能接着取
+    if (result.state === 'unknown') {
       item.gone = true;
       if (item.transfer) deletePending(item.transfer);
     }
@@ -176,8 +176,32 @@ export function createDownloads({ hint, onChange, onMessage, onUnauthorized }) {
     }
   }
 
+  // 旧编号作废了才能用新编号下载，免得浏览器存成两份；取消时电脑已经发完的，不重下（设计 4.11）
+  async function discard(item, transfer) {
+    const mine = epoch;
+    const reply = await cancelTransfer(transfer);
+    if (mine !== epoch) return;
+    if (reply.error === 'not_authenticated') return unauthorized();
+    if (reply.state === 'done') {
+      if (items.get(item.songId) === item) {
+        item.transfer = transfer;
+        apply(item, reply);
+      } else if (reply.sha256) {
+        record(item.songId, reply.sha256, item.size, transfer);
+      }
+    } else if (reply.error === 'network') {
+      cancelLater(transfer, item.songId, item.size);
+    } else {
+      deletePending(transfer);
+    }
+  }
+
   // 一首从登记到有结果
   async function run(item, mine) {
+    if (item.discarding) {
+      await item.discarding;
+      if (mine !== epoch || items.get(item.songId) !== item || !downloadBusy(item)) return;
+    }
     if (!item.transfer && !(await register(item, mine))) return;
     const unfinished = () => mine === epoch && items.get(item.songId) === item &&
       (item.state === 'confirming' || item.state === 'sending');
@@ -278,6 +302,23 @@ export function createDownloads({ hint, onChange, onMessage, onUnauthorized }) {
     pump();
   }
 
+  function start(songs) {
+    for (const song of songs) {
+      const old = items.get(song.id);
+      if (downloadBusy(old)) continue;
+      const item = createItem(song.id, song.name, song.size, 'waiting');
+      items.set(song.id, item);
+      if (old?.transfer) {
+        if (old.state === 'failed') item.discarding = discard(item, old.transfer);
+        else deletePending(old.transfer);
+      }
+      queue.push(item);
+      onChange(song.id);
+    }
+    onMessage('');
+    pump();
+  }
+
   setInterval(watch, watchInterval);
 
   return {
@@ -312,42 +353,10 @@ export function createDownloads({ hint, onChange, onMessage, onUnauthorized }) {
       return null;
     },
 
-    start(songs) {
-      for (const song of songs) {
-        const old = items.get(song.id);
-        if (downloadBusy(old)) continue;
-        if (old?.transfer) deletePending(old.transfer);
-        const item = createItem(song.id, song.name, song.size, 'waiting');
-        items.set(song.id, item);
-        queue.push(item);
-        onChange(song.id);
-      }
-      onMessage('');
-      pump();
-    },
+    start,
 
-    // 重试前先取消旧编号：能放出名额，也避免浏览器存成两份；已经发完就不重下（设计 4.11）
-    async retry(song) {
-      const old = items.get(song.id);
-      if (old?.state !== 'failed') return;
-      const item = createItem(song.id, song.name, song.size, 'waiting');
-      items.set(song.id, item);
-      onChange(song.id);
-      const mine = epoch;
-      if (old.transfer) {
-        const reply = await cancelTransfer(old.transfer);
-        if (mine !== epoch || items.get(song.id) !== item) return;
-        if (reply.error === 'not_authenticated') return unauthorized();
-        if (reply.state === 'done') {
-          item.transfer = old.transfer;
-          apply(item, reply);
-          return;
-        }
-        if (reply.error === 'network') cancelLater(old.transfer, song.id, song.size);
-        else deletePending(old.transfer);
-      }
-      queue.push(item);
-      pump();
+    retry(song) {
+      if (items.get(song.id)?.state === 'failed') start([song]);
     },
 
     async cancel({ id: songId, name }) {

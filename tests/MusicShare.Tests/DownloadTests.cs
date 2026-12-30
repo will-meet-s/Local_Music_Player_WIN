@@ -673,8 +673,8 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal(HttpStatusCode.OK, status);
         using var document = JsonDocument.Parse(body);
         var results = document.RootElement.GetProperty("results").EnumerateArray()
-            .Select(r => (r.GetProperty("id").GetString(), r.GetProperty("state").GetString()));
             .Select(r => (r.GetProperty("id").GetString()!, r.GetProperty("state").GetString()!));
+        Assert.Equal(new[] { (upload, "done"), (unknown, "unknown"), (download.Id, "waiting") }, results);
         var tooMany = await _browser.Json(HttpMethod.Post, "api/transfers/status",
             new { ids = Enumerable.Repeat(unknown, 101) });
         Assert.Equal(HttpStatusCode.BadRequest, tooMany.Status);
