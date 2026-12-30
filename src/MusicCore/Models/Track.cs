@@ -87,9 +87,6 @@ public sealed class Track : IEquatable<Track>, INotifyPropertyChanged
     /// <summary>音量归一化信息。文件没打标签时为 null。</summary>
     public ReplayGain? ReplayGain { get; set; }
 
-    /// <summary>采样率（Hz）。独占输出模式下用来配置设备。</summary>
-    public int? SampleRate { get; set; }
-
     /// <summary>元数据是否已异步加载完成。重扫时用它跳过已读条目。</summary>
     public bool MetadataLoaded { get; set; }
 

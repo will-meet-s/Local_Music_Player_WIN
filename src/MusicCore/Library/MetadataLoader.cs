@@ -69,8 +69,6 @@ public static class MetadataLoader
 
         var seconds = properties.Duration.TotalSeconds;
         if (seconds > 0 && !double.IsInfinity(seconds)) track.Duration = seconds;
-
-        if (properties.AudioSampleRate > 0) track.SampleRate = properties.AudioSampleRate;
     }
 
     private static string? ReadVorbisLyrics(TagLib.File file)

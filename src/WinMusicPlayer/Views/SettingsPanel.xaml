@@ -18,15 +18,6 @@
             </StackPanel>
         </CheckBox>
 
-        <CheckBox Margin="0,10,0,0" IsChecked="{x:Bind ViewModel.ExclusiveOutputEnabled, Mode=TwoWay}">
-            <StackPanel>
-                <TextBlock Text="独占输出（WASAPI Exclusive）" />
-                <TextBlock TextWrapping="Wrap" FontSize="11" MaxWidth="320"
-                           Foreground="{StaticResource SecondaryTextBrush}"
-                           Text="绕过系统混音器，用文件原生采样率直推设备。独占期间其他程序发不出声，且相邻曲目采样率不同时那一次切歌不是无缝的。" />
-            </StackPanel>
-        </CheckBox>
-
         <Border Height="1" Background="{StaticResource SeparatorBrush}" Margin="0,14" />
 
         <!-- 桌面歌词 -->
