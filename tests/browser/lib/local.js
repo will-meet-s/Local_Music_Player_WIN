@@ -59,8 +59,11 @@ export function files(page, folder = local) {
         if (handle.kind === 'directory') {
           await walk(handle, `${prefix}${entry}/`);
         } else {
-          const { size, lastModified } = await handle.getFile();
-          found[prefix + entry] = `${size} ${lastModified}`;
+          // 列出名字以后文件可能刚好被网页删掉（例如取消时删临时文件），这时当作没有这个文件
+          const file = await handle.getFile().catch((error) => {
+            if (error.name !== 'NotFoundError') throw error;
+          });
+          if (file) found[prefix + entry] = `${file.size} ${file.lastModified}`;
         }
       }
     }
