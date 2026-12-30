@@ -207,9 +207,37 @@ export function downloadText(item, downloaded) {
   }
 }
 
-// 还没有结果，不能再点下载
+// 还没有结果，不能再点下载。comparing 只有直接存入有
 export function downloadBusy(item) {
-  return ['waiting', 'confirming', 'sending'].includes(item?.state);
+  return ['waiting', 'comparing', 'confirming', 'sending'].includes(item?.state);
+}
+
+// 直接存入的项目：waiting、comparing、sending、failed。没有项目时看和本地比对的结果，没比对的算未下载
+export function directText(item, song) {
+  switch (item?.state) {
+    case 'waiting': return '等待';
+    case 'comparing': return '比对中';
+    case 'sending': return `传输中 ${percent(item)}%`;
+    case 'failed': return `失败：${errorText({ error: item.error })}`;
+    default: return songText(song) || '未下载';
+  }
+}
+
+// 本地文件名比较时用：Windows 和 macOS 不区分大小写，同一个字也可能有两种写法
+export const foldName = (name) => name.normalize('NFC').toLowerCase();
+
+// 不覆盖本地已有的文件（FR-010 第 4 条）。taken 里是 foldName 过的名字
+export function uniqueName(name, taken) {
+  const dot = name.lastIndexOf('.');
+  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  let candidate = name;
+  for (let n = 1; taken.has(foldName(candidate)); n++) candidate = `${stem} (${n})${extension}`;
+  return candidate;
+}
+
+// 写本地文件出错的原因（设计 4.6）
+export function writeError(error) {
+  return error?.name === 'QuotaExceededError' ? 'local_space' : 'local_write';
 }
 
 // 按电脑端的状态更新一项（设计 4.12）。返回要改的字段；null 表示恢复为点下载之前

@@ -17,6 +17,8 @@ export const errorMessages = {
   not_confirmed: () => '没有开始下载。可能没有在浏览器里点确认，或点了取消。请重试',
   interrupted: () => '没有发完。可能是取消、断网或手机空间不足。浏览器如果自己续上，这里会更新',
   local_folder: () => '无法读取所选文件夹，请重新选择文件夹',
+  local_space: () => '本设备存储空间不足，请清理后重试',
+  local_write: () => '无法保存到所选文件夹，请重新选择文件夹后重试',
 };
 
 export const fallbackMessage = '操作没有成功，请刷新网页后重试';

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf, sendOutcome, lookUpOutcome, isDirectStore, isAudioName, groupBySize, batches, songText, isQuark, downloadText, downloadOutcome, downloadBusy, selectAll } from '../../src/MusicShare/Web/core.js';
+import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf, sendOutcome, lookUpOutcome, isDirectStore, isAudioName, groupBySize, batches, songText, isQuark, downloadText, downloadOutcome, downloadBusy, selectAll, directText, uniqueName, writeError } from '../../src/MusicShare/Web/core.js';
 
 test('访问码必须是 6 位半角数字', () => {
   assert.equal(isAccessCode('482913'), true);
@@ -306,4 +306,33 @@ test('每个错误码都有自己的提示', () => {
     assert.doesNotMatch(text, /[a-z]+_[a-z]+|undefined|NaN/, error);
     assert.match(text, /[\u4e00-\u9fff]/, error);
   }
+});
+
+test('直接存入的状态文字：传输中的看项目，没有项目看比对结果', () => {
+  const song = { state: null };
+  assert.equal(directText(undefined, song), '未下载', '没选文件夹时不会显示已下载（FR-010 第 2 条）');
+  assert.equal(directText(undefined, { state: 'comparing' }), '比对中');
+  assert.equal(directText(undefined, { state: 'downloaded' }), '已下载');
+  assert.equal(directText(undefined, { state: 'gone' }), '电脑上已经没有这个文件，请刷新列表');
+  assert.equal(directText({ state: 'waiting' }, song), '等待');
+  assert.equal(directText({ state: 'comparing' }, { state: 'missing' }), '比对中');
+  assert.equal(directText({ state: 'sending', sent: 1, size: 3 }, song), '传输中 33%');
+  assert.equal(directText({ state: 'failed', error: 'local_space' }, song), '失败：本设备存储空间不足，请清理后重试');
+  assert.equal(directText({ state: 'failed', error: 'local_write' }, song),
+    '失败：无法保存到所选文件夹，请重新选择文件夹后重试');
+  assert.equal(downloadBusy({ state: 'comparing' }), true);
+});
+
+test('取不重复的名字：不区分大小写和 Unicode 写法，序号加在扩展名前', () => {
+  const taken = new Set(['歌.mp3', '歌 (1).mp3', 'cafe\u0301.flac'.normalize('NFC'), '没有扩展名']);
+  assert.equal(uniqueName('新.mp3', taken), '新.mp3');
+  assert.equal(uniqueName('歌.MP3', taken), '歌 (2).MP3');
+  assert.equal(uniqueName('CAF\u00c9.flac', taken), 'CAF\u00c9 (1).flac');
+  assert.equal(uniqueName('没有扩展名', taken), '没有扩展名 (1)');
+});
+
+test('写本地文件出错：空间不足单独说明', () => {
+  assert.equal(writeError({ name: 'QuotaExceededError' }), 'local_space');
+  assert.equal(writeError({ name: 'NotAllowedError' }), 'local_write');
+  assert.equal(writeError(undefined), 'local_write');
 });

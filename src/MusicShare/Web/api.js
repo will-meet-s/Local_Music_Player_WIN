@@ -39,6 +39,11 @@ export function startDownload(song, transfer) {
   });
 }
 
+// 直接存入：内容由网页自己读（设计 4.6）。超时和取消由调用的地方管
+export function fetchSong(song, transfer, signal) {
+  return fetch(`/api/songs/${song}/content?d=${transfer}`, { signal, cache: 'no-store' });
+}
+
 export function getStatuses(ids) {
   return requestWithin(5000, '/api/transfers/status', {
     method: 'POST',

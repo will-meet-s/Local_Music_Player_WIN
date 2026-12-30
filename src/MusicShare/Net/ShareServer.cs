@@ -33,6 +33,7 @@ internal sealed class ShareServer : IAsyncDisposable
         ("/upload.js", "web/upload.js", "text/javascript; charset=utf-8"),
         ("/songs.js", "web/songs.js", "text/javascript; charset=utf-8"),
         ("/folder.js", "web/folder.js", "text/javascript; charset=utf-8"),
+        ("/save.js", "web/save.js", "text/javascript; charset=utf-8"),
         ("/db.js", "web/db.js", "text/javascript; charset=utf-8"),
         ("/downloads.js", "web/downloads.js", "text/javascript; charset=utf-8"),
         ("/wakelock.js", "web/wakelock.js", "text/javascript; charset=utf-8"),
