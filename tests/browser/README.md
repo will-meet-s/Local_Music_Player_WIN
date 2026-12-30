@@ -22,7 +22,7 @@ npm test -- --test-name-pattern=TC-750-200      # 只跑一条
 
 ## 不在浏览器里跑的用例
 
-这 51 条由 `MusicShare.Tests`、`MusicCore.Tests`（`PlayerViewModelUploadTests`）、`tests/web/core.test.js` 和 `build.yml` 检查，每次推送都在 CI 上运行。一条用例对应几个测试时，全部通过才算通过。
+这 52 条由 `MusicShare.Tests`、`MusicCore.Tests`（`PlayerViewModelUploadTests`）、`tests/web/core.test.js` 和 `build.yml` 检查，每次推送都在 CI 上运行。一条用例对应几个测试时，全部通过才算通过。
 
 | 用例编号（TC-750-） | 测试名 |
 |---|---|
@@ -47,6 +47,7 @@ npm test -- --test-name-pattern=TC-750-200      # 只跑一条
 | 060 | `LargeFileTests.SameNameFromThreeDevices_KeepsAllThreeContents`<br>`UploadTests.SeveralDevicesAtOnce_KeepOneCopyOfTheSameContent_AndAllOfDifferentOnes` |
 | 065 | `UploadTests.DiskSpace_KeepsTwoHundredMegabytes`<br>`UploadTests.DiskSpace_CountsWhatOtherUploadsStillNeed` |
 | 066 | `LargeFileTests.PartialUpload_IsNeverListed_EvenAfterTheConnectionDrops`<br>`UploadTests.PartialUpload_IsInvisibleToTheLibraryScan` |
+| 067 | `KilledHostTests.KilledHalfway_LeavesNoPartialSong_AndTheNextStartCleansUp` |
 | 068 | `CaseStepTests.HostileNames_ChangeNothingOutsideTheFolder`<br>`UploadTests.HostileNames_StayInsideTheFolder` |
 | 069 | `CaseStepTests.UnusualNames_KeepContentAndExtension`<br>`CaseStepTests.TwoHundredAndFiftyChineseCharacters_AreCut_KeepingContentAndExtension`<br>`UploadTests.UnusualNames_AreKept`<br>`UploadTests.VeryLongName_IsCut_KeepingTheExtension` |
 | 074 | `PlayerViewModelUploadTests.Upload_AlreadyInLibrary_IsNotAddedAgain` |

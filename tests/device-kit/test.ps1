@@ -8,9 +8,9 @@ function Say([string]$Name, [bool]$Ok) {
     else { $script:failed++; Write-Host "::error title=测试文件脚本::没有通过：$Name" }
 }
 function Stops([string]$Name, [string]$Expected, [scriptblock]$Action) {
-    $message = '没有停下'
+    $message = $null
     try { & $Action | Out-Null } catch { $message = $_.Exception.Message }
-    Say "$Name（$message）" ($message -like "*$Expected*")
+    Say "$Name（$(if ($message) { $message } else { '没有停下' })）" ($message -and $message -like "*$Expected*")
 }
 function Snapshot([string]$Folder) {
     @(Get-ChildItem -LiteralPath $Folder -Recurse -File -Force |
@@ -18,9 +18,12 @@ function Snapshot([string]$Folder) {
 }
 # 从 .cmd 启动，把 Input 当作键盘输入
 function Start-Cmd([string]$Name, [string[]]$Keys) {
-    $Keys | & "$Kit\$Name.cmd" 2>&1 | Out-String
+    # 和中文 Windows 一样用 936；用完换回来，否则 CI 页面上是乱码
+    $old = [Console]::OutputEncoding
+    [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936)
+    try { $Keys | & "$Kit\$Name.cmd" 2>&1 | Out-String } finally { [Console]::OutputEncoding = $old }
 }
-[Console]::OutputEncoding = $OutputEncoding = [Text.Encoding]::GetEncoding(936)
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 Say "版本是 5.1（$($PSVersionTable.PSVersion)）" ($PSVersionTable.PSVersion.Major -eq 5)
 . "$PSScriptRoot\mpc750.ps1"
