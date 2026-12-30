@@ -58,4 +58,52 @@ public sealed class SonglistDetailViewModelMetadataTests : IDisposable
         Assert.True(entry.Duration > 0);
         Assert.True(vm.Displayed.Single().MetadataLoaded);
     }
+
+    /// <summary>网页传来的文件可能根本不是音频：一首读出错，后面的照常读，出错那首的缓存不动（MPC-750 设计 v1.3.8）。</summary>
+    [Fact]
+    public async Task LoadMetadataAsync_UnexpectedError_ContinuesAndKeepsThatSongsCache()
+    {
+        var bad = Path.Combine(_dir, "bad.mp3");
+        var good = Path.Combine(_dir, "good.mp3");
+        File.WriteAllText(bad, "x");
+        File.WriteAllText(good, "x");
+
+        var service = new SonglistService(_dir);
+        await service.LoadAllAsync();
+        var id = (await service.CreateAsync("测试歌单")).Value!.Id;
+        await service.AddTracksAsync(id, new[]
+        {
+            new Track(bad) { Title = "坏的旧标题" },
+            new Track(good) { Title = "好的旧标题" },
+        });
+
+        using var vm = new SonglistDetailViewModel(service, new TrackCatalog(), id)
+        {
+            LoadMetadata = path => path == bad
+                ? throw new InvalidOperationException("坏文件")
+                : new Track(path) { Title = "读到的标题", MetadataLoaded = true },
+        };
+        await vm.LoadMetadataAsync();
+
+        Assert.Equal(new[] { "坏的旧标题", "读到的标题" }, service.GetEntries(id).Select(e => e.Title));
+        Assert.Equal(new[] { false, true }, vm.Displayed.Select(t => t.MetadataLoaded));
+    }
+
+    [Fact]
+    public async Task LoadMetadataAsync_Cancellation_StillThrows()
+    {
+        var path = Path.Combine(_dir, "a.mp3");
+        File.WriteAllText(path, "x");
+        var service = new SonglistService(_dir);
+        await service.LoadAllAsync();
+        var id = (await service.CreateAsync("测试歌单")).Value!.Id;
+        await service.AddTracksAsync(id, new[] { new Track(path) });
+
+        using var vm = new SonglistDetailViewModel(service, new TrackCatalog(), id)
+        {
+            LoadMetadata = _ => throw new OperationCanceledException(),
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => vm.LoadMetadataAsync());
+    }
 }

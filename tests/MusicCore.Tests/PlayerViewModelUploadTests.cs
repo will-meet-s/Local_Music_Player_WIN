@@ -288,6 +288,85 @@ public sealed class PlayerViewModelUploadTests : IDisposable
         Assert.Equal(Names(vm.Tracks), Names(vm.NowPlaying.Items));
     });
 
+    // ── 原来是空文件夹 ──
+
+    [Theory]
+    [InlineData(PlayMode.Sequential)]
+    [InlineData(PlayMode.Shuffle)]
+    public void PlayButton_AfterUploadIntoAnEmptyFolder_StartsPlaying(PlayMode mode) => OnUi(() =>
+    {
+        var vm = Loaded();
+        vm.PlayMode = mode;
+        Upload(vm, Wav("a.wav"), Wav("b.wav"));
+        Assert.Empty(vm.NowPlaying.Items);
+
+        vm.TogglePlayPause();
+
+        Assert.True(vm.IsPlaying);
+        Assert.Equal(new[] { "a", "b" }, Names(vm.NowPlaying.Items));
+        if (mode == PlayMode.Sequential) Assert.Equal("a", vm.PlayingTrack!.Title);
+    });
+
+    [Fact]
+    public void PlayButton_WhenThePlaylistHasSongs_DoesNotAddTheUploadedOnes() => OnUi(() =>
+    {
+        var vm = Loaded("b.wav");
+        Upload(vm, Wav("a.wav"));
+
+        vm.TogglePlayPause();
+
+        Assert.Equal("b", vm.PlayingTrack!.Title);
+        Assert.Equal(new[] { "b" }, Names(vm.NowPlaying.Items));
+    });
+
+    [Fact]
+    public void PlayButton_AfterTheUserClearedThePlaylist_DoesNotRefillIt() => OnUi(() =>
+    {
+        var vm = Loaded("b.wav");
+        Upload(vm, Wav("a.wav"));
+        vm.ClearNowPlaying(); // 清空后是独立状态
+
+        vm.TogglePlayPause();
+
+        Assert.False(vm.IsPlaying);
+        Assert.Empty(vm.NowPlaying.Items);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 空文件夹还在扫描时传来，扫描没看到
+    public void Upload_IntoAnEmptyFolder_ClearsTheNoAudioMessage(bool duringScan) => OnUi(() =>
+    {
+        var vm = Create();
+        if (duringScan)
+        {
+            vm.Scan(_music);
+            Thread.Sleep(300);
+            var path = Wav("a.wav");
+            vm.AddUploadedFiles(_music, new[] { path });
+            _ui.PumpUntil(() => !vm.IsScanning && vm.LibraryCount == 1);
+        }
+        else
+        {
+            Scan(vm);
+            Assert.Equal(PlayerViewModel.NoAudioInFolderMessage, vm.ErrorMessage);
+            Upload(vm, Wav("a.wav"));
+        }
+
+        Assert.Null(vm.ErrorMessage);
+    });
+
+    [Fact]
+    public void Upload_DoesNotClearOtherErrors() => OnUi(() =>
+    {
+        var vm = Loaded();
+        vm.ErrorMessage = "别的错误";
+
+        Upload(vm, Wav("a.wav"));
+
+        Assert.Equal("别的错误", vm.ErrorMessage);
+    });
+
     // ── 内容不是音频、读取元数据出错（TC-750-129）──
 
     [Fact]

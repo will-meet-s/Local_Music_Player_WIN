@@ -32,6 +32,9 @@ public sealed class SonglistDetailViewModel : ObservableObject, IDisposable
         Reload();
     }
 
+    /// <summary>单测用：让读取元数据出错。</summary>
+    internal Func<string, Track> LoadMetadata { get; set; } = MetadataLoader.Load;
+
     /// <summary>过滤后的结果，保持歌单里的顺序（T-012 方案 §1：不排序）。</summary>
     public ObservableCollection<Track> Displayed => _displayed;
 
@@ -138,8 +141,19 @@ public sealed class SonglistDetailViewModel : ObservableObject, IDisposable
             var beforeAlbum = track.Album;
             var beforeDuration = track.Duration;
 
-            var (exists, loaded) = await Task.Run<(bool Exists, Track? Loaded)>(() =>
-                File.Exists(track.Path) ? (true, MetadataLoader.Load(track.Path)) : (false, null), token);
+            bool exists;
+            Track? loaded;
+            try
+            {
+                (exists, loaded) = await Task.Run<(bool Exists, Track? Loaded)>(() =>
+                    File.Exists(track.Path) ? (true, LoadMetadata(track.Path)) : (false, null), token);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                // 这首读不出就跳过，缓存留着原样；不记路径和异常消息（可能带文件名）
+                SonglistService.Diagnostic?.Invoke("Metadata", $"[Metadata] {e.GetType().Name} 0x{e.HResult:X8}");
+                continue;
+            }
             if (token.IsCancellationRequested) return;
             if (!exists) continue;
 

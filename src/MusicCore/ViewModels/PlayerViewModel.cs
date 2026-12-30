@@ -21,6 +21,9 @@ namespace MusicCore.ViewModels;
 /// </summary>
 public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsHost
 {
+    /// <summary>扫描完一首歌都没有时的提示；网页传进歌后要撤掉它。</summary>
+    internal const string NoAudioInFolderMessage = "该文件夹下没有找到受支持的音频文件";
+
     private readonly PlayerEngine _engine = new();
     private readonly Preferences _preferences;
 
@@ -598,6 +601,7 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
             added.Add(track);
         }
         if (added.Count == 0) return;
+        if (ErrorMessage == NoAudioInFolderMessage) ErrorMessage = null;
 
         Catalog.RegisterLibrary(added);
         var byPath = _library.Concat(added).ToDictionary(t => t.Path, StringComparer.Ordinal);
@@ -817,7 +821,7 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
             Availability.Enqueue(NowPlaying.Items, CheckPriority.High);
 
             if (_library.Count == 0 && reportEmpty)
-                ErrorMessage = "该文件夹下没有找到受支持的音频文件";
+                ErrorMessage = NoAudioInFolderMessage;
             scanned = true;
         }
         catch (Exception e)
@@ -1206,6 +1210,14 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
     {
         if (_playingTrack is null)
         {
+            // 空文件夹里传进来的歌没进播放列表，按播放键会没有反应：这时恢复跟随（设计 v1.3.8）
+            if (NowPlaying.State == NowPlayingState.FollowLibrary && NowPlaying.Items.Count == 0 &&
+                _uploadedNotInPlaylist.Count > 0)
+            {
+                _uploadedNotInPlaylist.Clear();
+                RebuildDisplayed();
+            }
+
             // 有恢复出来的当前曲目、但引擎还没加载它（T-010 方案 v2 §2.3）：从它开始放，
             // 而不是走下面 Queue.Next 跳到下一首——基线不会出现这种「有当前曲目但引擎没加载」
             // 的状态，只有 T-010 的恢复流程会，所以不影响基线行为
