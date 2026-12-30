@@ -123,7 +123,8 @@ public sealed class ShareService : IAsyncDisposable
                 new UploadStore(hashes, _environment.FreeSpace, _environment.CreatePart), hashes, transfers,
                 // 能走到这里的请求都在访问码显示出来之后，那时 session 已经建好
                 (to, saved) => OnUploaded(session!, to, saved), CheckSoon);
-            var api = new ShareApi(code, _environment.Time, () => Describe(shared), uploads);
+            var songs = new SongApi(_environment.Time, () => Describe(shared), hashes, CheckSoon);
+            var api = new ShareApi(code, _environment.Time, () => Describe(shared), uploads, songs);
 
             var server = await ShareServer.StartAsync(_environment.FirstPort, _environment.Bind,
                 certificate, connections, api, Report).ConfigureAwait(false);
@@ -231,7 +232,7 @@ public sealed class ShareService : IAsyncDisposable
             var name = Path.GetFileName(folder.Path);
             // 整个盘符作文件夹时没有文件名
             return new FolderState(name.Length > 0 ? name : folder.Path, _snapshot.FolderAvailable, folder.Generation,
-                folder.Path, folder.Replaced);
+                folder.Path, folder.Replaced, folder.Songs);
         }
     }
 
@@ -426,6 +427,7 @@ public sealed class ShareService : IAsyncDisposable
         public void Replace() => _replaced.Cancel();
 
         public string Path { get; }
+        public SongTable Songs { get; } = new();
         public string Generation { get; } = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
     }
 

@@ -30,6 +30,18 @@
       </label>
       <p id="transfer-hint" hidden>传输时请保持亮屏并停在本页</p>
       <ul id="uploads"></ul>
+
+      <h2>电脑上的歌</h2>
+      <div id="local" hidden>
+        <p id="local-current" hidden>本地文件夹：「<span id="local-name"></span>」</p>
+        <button id="resume-folder" type="button" hidden></button>
+        <button id="pick-folder" type="button">选择本地文件夹</button>
+        <p class="note">不能选「下载」「桌面」「文档」本身，建议选「音乐」，或在里面新建一个文件夹</p>
+        <button id="recompare" type="button" hidden>重新比对</button>
+        <p id="compare-progress" hidden></p>
+      </div>
+      <p id="songs-message" role="alert" hidden></p>
+      <ul id="songs"></ul>
     </section>
   </main>
 </body>

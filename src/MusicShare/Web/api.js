@@ -43,6 +43,19 @@ export function cancelTransfer(id) {
   return requestWithin(5000, `/api/transfers/${id}/cancel`, { method: 'POST', headers: { 'X-WMP': '1' } });
 }
 
+export function getSongs() {
+  return request('/api/songs', { cache: 'no-store' });
+}
+
+export function getSongHashes(ids, signal) {
+  // 电脑可能要现算很多首歌的哈希
+  return requestWithin(300000, '/api/songs/hashes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WMP': '1' },
+    body: JSON.stringify({ ids }),
+  }, signal);
+}
+
 export function getState() {
   return request('/api/state', { cache: 'no-store' });
 }

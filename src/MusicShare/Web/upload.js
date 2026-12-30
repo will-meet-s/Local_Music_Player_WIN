@@ -95,7 +95,7 @@ export function createUploads({ list, hint, onUnauthorized }) {
   async function pump() {
     if (running) return;
     running = true;
-    keepAwake(true);
+    keepAwake('upload', true);
     hint.hidden = false;
     let item;
     while ((item = items.find((i) => i.state === 'waiting'))) {
@@ -106,7 +106,7 @@ export function createUploads({ list, hint, onUnauthorized }) {
       }
     }
     running = false;
-    keepAwake(false);
+    keepAwake('upload', false);
     hint.hidden = true;
   }
 

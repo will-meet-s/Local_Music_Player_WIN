@@ -31,7 +31,8 @@ internal sealed class HashCache : IDisposable
         new Thread(Work) { IsBackground = true, Name = "WMP share hash" }.Start();
     }
 
-    public async Task<string> GetAsync(FileInfo file, CancellationToken cancellationToken)
+    /// <param name="root">给了就要求打开的文件实际在这个目录之下，否则抛 <see cref="UnauthorizedAccessException"/>。</param>
+    public async Task<string> GetAsync(FileInfo file, CancellationToken cancellationToken, string? root = null)
     {
         file.Refresh();
         var (path, size, modified) = (file.FullName, file.Length, file.LastWriteTimeUtc.Ticks);
@@ -45,7 +46,7 @@ internal sealed class HashCache : IDisposable
         }
 
         var job = new Job(path, new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously),
-            cancellationToken);
+            cancellationToken, root);
         _jobs.Add(job, cancellationToken);
         var sha256 = await job.Result.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         Put(path, size, modified, sha256);
@@ -116,6 +117,9 @@ internal sealed class HashCache : IDisposable
                 // 允许别人同时读、写、删，不妨碍播放器打开同一个文件
                 using var stream = new FileStream(job.Path, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.SequentialScan);
+                // 检查过之后、读之前文件还可能被换成指向外面的链接
+                if (job.Root is not null && !SafeOpen.IsUnder(job.Root, SafeOpen.RealFilePath(stream)))
+                    throw new UnauthorizedAccessException();
                 int read;
                 while ((read = stream.Read(buffer)) > 0)
                 {
@@ -132,7 +136,8 @@ internal sealed class HashCache : IDisposable
         }
     }
 
-    private sealed record Job(string Path, TaskCompletionSource<string> Result, CancellationToken Cancellation);
+    private sealed record Job(string Path, TaskCompletionSource<string> Result, CancellationToken Cancellation,
+        string? Root);
 
     private sealed class Entry
     {

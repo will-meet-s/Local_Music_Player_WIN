@@ -1,5 +1,6 @@
 import { getState, login } from './api.js';
 import { errorText, isAccessCode } from './core.js';
+import { createSongs } from './songs.js';
 import { createUploads } from './upload.js';
 
 const loginSection = document.getElementById('login');
@@ -16,14 +17,30 @@ const uploads = createUploads({
   onUnauthorized: () => refresh(),
 });
 
+const songs = createSongs({
+  list: document.getElementById('songs'),
+  message: document.getElementById('songs-message'),
+  local: {
+    section: document.getElementById('local'),
+    current: document.getElementById('local-current'),
+    name: document.getElementById('local-name'),
+    resume: document.getElementById('resume-folder'),
+    pick: document.getElementById('pick-folder'),
+    recompare: document.getElementById('recompare'),
+    progress: document.getElementById('compare-progress'),
+  },
+  onUnauthorized: () => refresh(),
+  onReload: () => refresh(true),
+});
+
 // 文字一律用 textContent 写入（设计 5.5）
 function showMessage(text) {
   message.textContent = text;
   message.hidden = !text;
 }
 
-// 返回现在是否已登录
-async function refresh() {
+// 返回现在是否已登录。歌曲列表在文件夹换过或要求重读时才重新取
+async function refresh(reload = false) {
   const state = await getState();
   if (state.error) {
     showMessage(errorText(state));
@@ -39,6 +56,8 @@ async function refresh() {
     picker.disabled = !state.folderAvailable;
     showMessage(state.folderAvailable ? '' : errorText({ error: 'folder_unavailable' }));
   }
+  if (!state.authenticated || !state.folderAvailable) songs.clear();
+  else if (reload || songs.generation !== state.generation) songs.load();
   return state.authenticated;
 }
 

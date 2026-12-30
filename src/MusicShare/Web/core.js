@@ -24,13 +24,17 @@ export function errorText(reply) {
 const extensions = ['mp3', 'm4a', 'aac', 'flac', 'wav', 'wma', 'aiff', 'aif', 'alac'];
 export const maxUploadSize = 2147483648;
 
+export function isAudioName(name) {
+  const dot = name.lastIndexOf('.');
+  return dot >= 0 && extensions.includes(name.slice(dot + 1).toLowerCase());
+}
+
 // 这些原因重试也不会成功，显示「已跳过」，不算失败
 const skipReasons = ['unsupported_type', 'too_large', 'empty_file', 'bad_name'];
 
 // 选中文件时就能判断的，不发请求。返回 null 表示可以上传
 export function skipReason(name, size) {
-  const dot = name.lastIndexOf('.');
-  if (dot < 0 || !extensions.includes(name.slice(dot + 1).toLowerCase())) return 'unsupported_type';
+  if (!isAudioName(name)) return 'unsupported_type';
   if (size === 0) return 'empty_file';
   return size > maxUploadSize ? 'too_large' : null;
 }
@@ -107,4 +111,64 @@ export async function lookUpOutcome({ allSent, query, cancel, confirming, wait, 
     }
   }
   return outcome ?? { state: 'failed', error: 'network' };
+}
+
+// 用哪种下载方式（设计 v1.3.1）。true：先选文件夹、直接存入；false：浏览器自己下载。
+// 只看有没有选文件夹的接口不行：夸克有接口但不弹界面
+export function isDirectStore({ hasPicker, userAgentData, finePointer }) {
+  if (!hasPicker || !userAgentData || userAgentData.mobile !== false) return false;
+  const { platform, brands } = userAgentData;
+  // 安卓开着「桌面版网站」时也报 Linux，靠主要用什么操作分开
+  const desktop = platform === 'Linux' ? finePointer : ['Windows', 'macOS', 'Chrome OS'].includes(platform);
+  return desktop && Boolean(brands?.some((b) => b.brand === 'Google Chrome' || b.brand === 'Microsoft Edge'));
+}
+
+// 比对分组（设计 4.6）：本地没有同样大小文件的歌不用算哈希就知道是未下载
+export function groupBySize(songs, files) {
+  const bySize = new Map();
+  for (const file of files) {
+    if (!bySize.has(file.size)) bySize.set(file.size, []);
+    bySize.get(file.size).push(file);
+  }
+  const missing = [];
+  const candidates = [];
+  for (const song of songs) {
+    const same = bySize.get(song.size);
+    if (same) candidates.push({ song, files: same });
+    else missing.push(song);
+  }
+  return { missing, candidates };
+}
+
+// 问电脑端哈希的分批：一批最多 20 首（接口上限）。电脑可能要现算，再按总大小限制一次请求的时间
+const batchCount = 20;
+const batchBytes = 1024 * 1024 * 1024;
+
+export function batches(items, sizeOf) {
+  const result = [];
+  let current = [];
+  let bytes = 0;
+  for (const item of items) {
+    const size = sizeOf(item);
+    if (current.length === batchCount || (current.length && bytes + size > batchBytes)) {
+      result.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(item);
+    bytes += size;
+  }
+  if (current.length) result.push(current);
+  return result;
+}
+
+// 歌曲在列表里的状态：null（没比对）、comparing、missing、downloaded、gone
+export function songText({ state }) {
+  switch (state) {
+    case 'comparing': return '比对中';
+    case 'missing': return '未下载';
+    case 'downloaded': return '已下载';
+    case 'gone': return errorText({ error: 'file_missing' });
+    default: return '';
+  }
 }

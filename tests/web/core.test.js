@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf, sendOutcome, lookUpOutcome } from '../../src/MusicShare/Web/core.js';
+import { isAccessCode, errorText, toReply, skipReason, formatSize, uploadText, canCancel, stateForError, outcomeOf, sendOutcome, lookUpOutcome, isDirectStore, isAudioName, groupBySize, batches, songText } from '../../src/MusicShare/Web/core.js';
 
 test('访问码必须是 6 位半角数字', () => {
   assert.equal(isAccessCode('482913'), true);
@@ -168,4 +168,67 @@ test('状态码 0 是没收到回应，上传要按编号问电脑端', () => {
   // Firefox 断开连接时可能触发 load，状态码 0、正文为空
   assert.deepEqual(toReply(0, null), { error: 'network' });
   assert.equal(sendOutcome(toReply(0, null)), null);
+});
+
+// TC-750-166 的七种情况（设计 v1.3.1）
+const uaData = (platform, brand = 'Google Chrome', mobile = false) =>
+  ({ platform, mobile, brands: [{ brand: 'Chromium' }, { brand }, { brand: 'Not)A;Brand' }] });
+const direct = (userAgentData, finePointer = true, hasPicker = true) =>
+  isDirectStore({ hasPicker, userAgentData, finePointer });
+
+test('① 电脑 Chrome、Edge 在 Windows、macOS、Chrome OS 上直接存入', () => {
+  for (const platform of ['Windows', 'macOS', 'Chrome OS']) {
+    for (const brand of ['Google Chrome', 'Microsoft Edge']) {
+      assert.equal(direct(uaData(platform, brand)), true, `${brand} ${platform}`);
+      // 触摸屏电脑也算
+      assert.equal(direct(uaData(platform, brand), false), true, `${brand} ${platform} 触摸`);
+    }
+  }
+});
+
+test('② Linux 上用鼠标的 Chrome、Edge 直接存入', () => {
+  assert.equal(direct(uaData('Linux')), true);
+  assert.equal(direct(uaData('Linux', 'Microsoft Edge')), true);
+});
+
+test('③～⑦ 其他情况由浏览器自己下载', () => {
+  assert.equal(direct(uaData('Linux'), false), false, '③ Linux 触摸');
+  assert.equal(direct(uaData('Android'), false), false, '④ Android');
+  assert.equal(direct(uaData('Android'), true), false, '④ Android 接鼠标');
+  assert.equal(direct(uaData('Windows', 'Google Chrome', true)), false, '⑤ mobile');
+  assert.equal(direct(uaData('Windows', 'Quark')), false, '⑥ 没有 Chrome、Edge');
+  assert.equal(direct(undefined), false, '⑦ 没有 userAgentData');
+  assert.equal(direct(uaData('Windows'), true, false), false, '⑦ 没有 showDirectoryPicker');
+});
+
+test('按扩展名认音频文件', () => {
+  for (const name of ['a.mp3', 'a.M4A', 'b.flac', 'c.alac']) assert.equal(isAudioName(name), true, name);
+  for (const name of ['a.lrc', 'a.jpg', 'mp3', 'a.mp3.part', 'a.mp3.crswap']) assert.equal(isAudioName(name), false, name);
+});
+
+test('本地没有同样大小的文件就是未下载，有的才要算哈希', () => {
+  const songs = [{ id: 'a', size: 1 }, { id: 'b', size: 2 }, { id: 'c', size: 3 }];
+  const files = [{ path: 'x.mp3', size: 2 }, { path: '子/y.mp3', size: 2 }, { path: 'z.mp3', size: 9 }];
+
+  const { missing, candidates } = groupBySize(songs, files);
+
+  assert.deepEqual(missing.map((s) => s.id), ['a', 'c']);
+  assert.deepEqual(candidates.map((c) => [c.song.id, c.files.map((f) => f.path)]), [['b', ['x.mp3', '子/y.mp3']]]);
+});
+
+test('问电脑端哈希时一批最多 20 首，总大小也有上限', () => {
+  const small = Array.from({ length: 45 }, () => ({ size: 1 }));
+  assert.deepEqual(batches(small, (s) => s.size).map((b) => b.length), [20, 20, 5]);
+  const big = [600, 600, 600, 2000, 10].map((mb) => ({ size: mb * 1024 * 1024 }));
+  // 单首超过上限的自己一批
+  assert.deepEqual(batches(big, (s) => s.size).map((b) => b.length), [1, 1, 1, 1, 1]);
+  assert.deepEqual(batches([], (s) => s.size), []);
+});
+
+test('歌曲状态文字', () => {
+  assert.equal(songText({ state: null }), '');
+  assert.equal(songText({ state: 'comparing' }), '比对中');
+  assert.equal(songText({ state: 'missing' }), '未下载');
+  assert.equal(songText({ state: 'downloaded' }), '已下载');
+  assert.equal(songText({ state: 'gone' }), '电脑上已经没有这个文件，请刷新列表');
 });

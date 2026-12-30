@@ -13,6 +13,8 @@ export const errorMessages = {
   folder_unavailable: () => '音乐文件夹不可用，请在电脑上重新接好硬盘或另选文件夹，再重试',
   folder_readonly: () => '电脑上的音乐文件夹不允许写入，请在电脑上换一个文件夹',
   folder_switched: () => '电脑上已更换音乐文件夹，请刷新网页',
+  file_missing: () => '电脑上已经没有这个文件，请刷新列表',
+  local_folder: () => '无法读取所选文件夹，请重新选择文件夹',
 };
 
 export const fallbackMessage = '操作没有成功，请刷新网页后重试';

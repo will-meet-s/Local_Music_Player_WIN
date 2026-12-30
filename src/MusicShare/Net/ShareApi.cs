@@ -4,14 +4,16 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using MusicShare.Auth;
+using MusicShare.Files;
 
 namespace MusicShare.Net;
 
 /// <summary>当前文件夹。<paramref name="Generation"/> 每换一次文件夹就变。</summary>
 /// <param name="Path">完整路径，只在电脑端用。</param>
 /// <param name="Replaced">换了别的文件夹时触发。</param>
+/// <param name="Songs">这个文件夹的歌曲编号。</param>
 internal sealed record FolderState(string Name, bool Available, string Generation, string Path,
-    CancellationToken Replaced);
+    CancellationToken Replaced, SongTable Songs);
 
 /// <summary>HTTP 接口和它们的通用规则（MPC-750 设计 2.3、5.1）。一次开启用一个实例。</summary>
 internal sealed class ShareApi
@@ -32,10 +34,12 @@ internal sealed class ShareApi
     private readonly LoginLimiter _limiter;
     private readonly Func<FolderState> _folder;
     private readonly UploadApi _uploads;
+    private readonly SongApi _songs;
 
-    public ShareApi(AccessCode code, TimeProvider time, Func<FolderState> folder, UploadApi uploads)
+    public ShareApi(AccessCode code, TimeProvider time, Func<FolderState> folder, UploadApi uploads, SongApi songs)
     {
         _uploads = uploads;
+        _songs = songs;
         _code = code;
         _time = time;
         _limiter = new LoginLimiter(time);
@@ -79,6 +83,7 @@ internal sealed class ShareApi
         app.MapGet("/api/state", (RequestDelegate)StateAsync);
         app.MapPost("/api/login", (RequestDelegate)LoginAsync);
         _uploads.Map(app);
+        _songs.Map(app);
     }
 
     public static Task WriteErrorAsync(HttpContext context, int status, string error) =>

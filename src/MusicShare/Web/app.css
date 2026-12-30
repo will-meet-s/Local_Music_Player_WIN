@@ -48,7 +48,8 @@ button:disabled {
   opacity: 0.5;
 }
 
-#message {
+#message,
+#songs-message {
   color: #a4262c;
 }
 
@@ -87,8 +88,14 @@ li .name {
   overflow-wrap: anywhere;
 }
 
-li .size {
+li .size,
+li .subfolder,
+.note {
   color: #5f5f68;
+}
+
+li .subfolder {
+  overflow-wrap: anywhere;
 }
 
 li .status {
