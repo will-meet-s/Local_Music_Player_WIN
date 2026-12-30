@@ -5,6 +5,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using MusicCore.ViewModels;
+using MusicShare;
 using WinMusicPlayer.Interop;
 using WinMusicPlayer.Views;
 using WinRT.Interop;
@@ -18,6 +19,7 @@ public sealed partial class MainWindow : Window
     private bool _sizingInitialized;
     private double _lastRasterizationScale;
     private bool _picking;
+    private bool _togglingShare;
 
     private readonly DispatcherQueueTimer _noticeTimer;
 
@@ -43,7 +45,11 @@ public sealed partial class MainWindow : Window
         Activated += OnWindowActivated;
 
         // 主窗口只创建一次，不需要退订
-        App.ViewModel.FolderPickRequested += PickFolder;
+        App.ViewModel.FolderPickRequested += async () => await PickFolderAsync();
+
+        SharePanelView.ToggleRequested += async () => await ToggleShareAsync();
+        App.Share.Changed += () => DispatcherQueue.TryEnqueue(UpdateShareButton);
+        UpdateShareButton();
 
         // Notice 提示条（T-008，界面接入方案 v1 §2.2）：3 秒后自动关闭，用户手动关闭时同样清空
         _noticeTimer = DispatcherQueue.CreateTimer();
@@ -135,9 +141,10 @@ public sealed partial class MainWindow : Window
 
     private void OnDismissError(object sender, RoutedEventArgs e) => ViewModel.ErrorMessage = null;
 
-    private async void PickFolder()
+    /// <returns>用户选定的文件夹；取消、出错或选择框已经开着时为 null。</returns>
+    private async Task<string?> PickFolderAsync()
     {
-        if (_picking) return;          // 防止连点弹出两个选择框
+        if (_picking) return null;     // 防止连点弹出两个选择框
         _picking = true;
         try
         {
@@ -151,13 +158,85 @@ public sealed partial class MainWindow : Window
             InitializeWithWindow.Initialize(picker, Hwnd);
 
             var folder = await picker.PickSingleFolderAsync();
-            if (folder is not null) ViewModel.Scan(folder.Path);   // 点「取消」时返回 null，什么都不做
+            if (folder is null) return null;                        // 点「取消」，什么都不做
+            if (!await ConfirmSwitchAsync(folder.Path)) return null;
+
+            // 先让网页传歌换到新文件夹，再重扫曲库（MPC-750 设计 4.8）
+            await App.Share.SwitchFolderAsync(folder.Path);
+            ViewModel.Scan(folder.Path);
+            return folder.Path;
         }
         catch (Exception e)
         {
             ViewModel.ErrorMessage = $"无法打开文件夹选择框：{e.Message}";
             CrashLog.Write("FolderPicker", e);
+            return null;
         }
         finally { _picking = false; }
     }
+
+    /// <summary>有传输时换文件夹会打断它们，先问一下。重选同一个文件夹不打断，不问。</summary>
+    private async Task<bool> ConfirmSwitchAsync(string folder)
+    {
+        var transfers = App.Share.Snapshot.ActiveTransfers;
+        if (transfers == 0 || string.Equals(folder, ViewModel.FolderPath, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return await ConfirmShareDialogAsync(ShareTexts.SwitchFolderConfirm(transfers), ShareTexts.SwitchFolderButton,
+            ContentDialogButton.Close);
+    }
+
+    private async Task<bool> ConfirmShareDialogAsync(string message, string primaryButton,
+        ContentDialogButton defaultButton)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = RootLayer.XamlRoot,
+            Title = ShareTexts.Title,
+            Content = message,
+            PrimaryButtonText = primaryButton,
+            CloseButtonText = ShareTexts.CancelButton,
+            DefaultButton = defaultButton
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private async Task ToggleShareAsync()
+    {
+        if (_togglingShare) return;
+        _togglingShare = true;
+        try
+        {
+            SharePanelView.ShowStartError(null);
+            if (App.Share.Snapshot.State == ShareState.On)
+            {
+                await App.Share.StopAsync();
+                return;
+            }
+
+            var error = await App.Share.StartAsync(ViewModel.FolderPath ?? "");
+            if (error == ShareStartError.FolderMissing)
+            {
+                // 弹窗前先关掉浮层，两个弹出层叠在一起会互相遮挡
+                ShareFlyout.Hide();
+                if (!await ConfirmShareDialogAsync(ShareTexts.ChooseFolderFirst, ShareTexts.ChooseFolderButton,
+                        ContentDialogButton.Primary)) return;
+                if (await PickFolderAsync() is not { } folder) return;
+
+                // 选好后自动继续开启（设计 4.1）
+                error = await App.Share.StartAsync(folder);
+                ShareFlyout.ShowAt(ShareButton);
+            }
+
+            if (error != ShareStartError.None) SharePanelView.ShowStartError(ShareTexts.ForStartError(error));
+        }
+        catch (Exception e)
+        {
+            ViewModel.ErrorMessage = ShareTexts.ForStartError(ShareStartError.Unknown);
+            CrashLog.WriteNote("Share", $"开关操作失败: {e.GetType().Name}");
+        }
+        finally { _togglingShare = false; }
+    }
+
+    private void UpdateShareButton() => ShareButtonText.Text = ShareTexts.ButtonLabel(App.Share.Snapshot.State);
 }

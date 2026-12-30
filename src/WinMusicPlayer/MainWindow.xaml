@@ -42,6 +42,7 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <!-- 选择文件夹、刷新 -->
@@ -82,7 +83,34 @@
                                Text="{x:Bind views:ViewFormat.TrackCount(ViewModel.LibraryCount), Mode=OneWay}" />
                 </StackPanel>
 
-                <Button x:Name="SettingsButton" Grid.Column="3"
+                <!-- MPC-750：网页传歌。按钮文字带开/关，不用点开就能看到状态（FR-002） -->
+                <Button x:Name="ShareButton" Grid.Column="3" Margin="0,0,4,0"
+                        Style="{StaticResource IconButton}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE701;"
+                                   FontSize="15" VerticalAlignment="Center" />
+                        <TextBlock x:Name="ShareButtonText" Margin="7,0,0,0"
+                                   FontFamily="{StaticResource UiFont}" FontSize="13"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <Flyout x:Name="ShareFlyout" Placement="Bottom">
+                            <Flyout.FlyoutPresenterStyle>
+                                <Style TargetType="FlyoutPresenter">
+                                    <Setter Property="Background" Value="{StaticResource SettingsPanelBrush}" />
+                                    <Setter Property="BorderBrush" Value="{StaticResource DialogBorderBrush}" />
+                                    <Setter Property="BorderThickness" Value="1" />
+                                    <Setter Property="CornerRadius" Value="10" />
+                                    <Setter Property="Padding" Value="16" />
+                                    <Setter Property="MaxWidth" Value="400" />
+                                </Style>
+                            </Flyout.FlyoutPresenterStyle>
+                            <views:SharePanel x:Name="SharePanelView" />
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+
+                <Button x:Name="SettingsButton" Grid.Column="4"
                         Style="{StaticResource IconButton}"
                         Content="&#xE713;"
                         ToolTipService.ToolTip="设置">

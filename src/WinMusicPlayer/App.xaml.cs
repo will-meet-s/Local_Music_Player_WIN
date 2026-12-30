@@ -4,6 +4,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using MusicCore.Songlists;
 using MusicCore.ViewModels;
+using MusicShare;
 using WinMusicPlayer.Interop;
 
 namespace WinMusicPlayer;
@@ -24,6 +25,9 @@ public partial class App : Application
     internal static SonglistService Songlists { get; private set; } = null!;
 
     internal static SonglistsViewModel SonglistsVm { get; private set; } = null!;
+
+    /// <summary>网页传歌（MPC-750）。每次启动都是关闭状态。</summary>
+    internal static ShareService Share { get; private set; } = null!;
 
     internal bool IsQuitting => _quitting;
 
@@ -94,6 +98,14 @@ public partial class App : Application
         ViewModel = new PlayerViewModel(Songlists);
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
 
+        // 主窗口构造时就要订阅它的状态，必须先建
+        Share = new ShareService
+        {
+            // 只记异常类型：异常消息里可能带文件名，不写进日志（MPC-750 设计 5.5）
+            Diagnostic = (message, error) => CrashLog.WriteNote("Share",
+                error is null ? message : $"{message}: {error.GetType().Name}")
+        };
+
         // 顺序 5
         MainWindow = new MainWindow();
         MainWindow.Activate();
@@ -101,6 +113,8 @@ public partial class App : Application
         var tray = new TrayIcon(ViewModel, ShowMainWindow, Quit);
         RegisterShutdown(tray.Dispose);
         RegisterShutdown(CloseDesktopLyrics);
+        // 退出时停掉网页传歌：放到线程池上等，避免和界面线程互相等待，最多 3 秒
+        RegisterShutdown(() => Task.Run(() => Share.DisposeAsync().AsTask()).Wait(TimeSpan.FromSeconds(3)));
 
         // 顺序 6：RestoreLastSession() 和 RestoreNowPlaying() 之间不能插 await（T-010 v2、
         // 界面接入方案 v1 §2.2、§7 坑 6）——RestoreLastSession 的同步部分（Scan 的同步重置，

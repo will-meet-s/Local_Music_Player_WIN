@@ -1,0 +1,73 @@
+namespace MusicShare.Tests;
+
+/// <summary>时间只在 <see cref="Advance"/> 时前进；到期的定时器在调用线程上同步执行。</summary>
+internal sealed class ManualTimeProvider : TimeProvider
+{
+    private readonly List<ManualTimer> _timers = new();
+    private TimeSpan _now = TimeSpan.Zero;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new ManualTimer(this, callback, state);
+        _timers.Add(timer);
+        timer.Change(dueTime, period);
+        return timer;
+    }
+
+    public void Advance(TimeSpan by)
+    {
+        var target = _now + by;
+        while (true)
+        {
+            var next = _timers.Where(t => t.DueAt <= target).OrderBy(t => t.DueAt).FirstOrDefault();
+            if (next is null) break;
+            _now = next.DueAt!.Value;
+            next.Fire();
+        }
+        _now = target;
+    }
+
+    private sealed class ManualTimer : ITimer
+    {
+        private readonly ManualTimeProvider _owner;
+        private readonly TimerCallback _callback;
+        private readonly object? _state;
+        private TimeSpan _period;
+        private bool _disposed;
+
+        public ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state)
+        {
+            _owner = owner;
+            _callback = callback;
+            _state = state;
+        }
+
+        public TimeSpan? DueAt { get; private set; }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            if (_disposed) return false;
+            DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : _owner._now + dueTime;
+            _period = period;
+            return true;
+        }
+
+        public void Fire()
+        {
+            DueAt = _period == Timeout.InfiniteTimeSpan || _period == TimeSpan.Zero ? null : DueAt + _period;
+            _callback(_state);
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            DueAt = null;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}
