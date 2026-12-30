@@ -232,6 +232,7 @@ public sealed class ServerTests : ServerFixture
         await WaitUntil(() => { lock (_log) return _log.Contains("拒绝来源 127.0.0.9"); });
     }
 
+    // TC-750-028
     [Fact]
     public async Task Ipv6_IsNotListened()
     {
@@ -241,6 +242,7 @@ public sealed class ServerTests : ServerFixture
         await Assert.ThrowsAsync<SocketException>(() => socket.ConnectAsync(IPAddress.IPv6Loopback, _firstPort));
     }
 
+    // TC-750-006
     [Fact]
     public async Task Listening_OnlyWhileOn()
     {

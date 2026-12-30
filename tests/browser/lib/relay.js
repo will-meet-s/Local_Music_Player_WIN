@@ -12,6 +12,8 @@ export async function startRelay(t) {
   const relay = {
     // 上传限速，字节/秒。其他请求不限
     uploadRate: null,
+    // 上传的内容马上全部收下，再按 uploadRate 转给电脑。浏览器会先报告发完
+    uploadBuffered: false,
     // 不再转发任何数据，也不断开；新的连接接受了但没有回应
     frozen: false,
     offline: false,
@@ -33,7 +35,7 @@ export async function startRelay(t) {
     },
     // 恢复网络，回到正常转发。冻结过的旧连接已经丢了数据，一律断开
     restore() {
-      Object.assign(relay, { onUploadReply: null, uploadForwardLimit: null, uploadRate: null });
+      Object.assign(relay, { onUploadReply: null, uploadForwardLimit: null, uploadRate: null, uploadBuffered: false });
       if (relay.frozen) relay.drop();
       relay.frozen = false;
       relay.offline = false;
@@ -85,9 +87,21 @@ export async function startRelay(t) {
     }
   }
 
-  // 读一块转一块，不在这里积压
+  // 读一块转一块，不在这里积压（uploadBuffered 除外）
   async function up(client, target, connection) {
     let due = 0;
+    // 收下了还没转出去的：块数，和最后一块
+    let held = 0;
+    let last = Promise.resolve();
+    async function slowly(chunk) {
+      if (relay.uploadRate) {
+        // Windows 的定时器一次至少睡 15 毫秒左右，睡过头的补回来，最多补 200 毫秒
+        due = Math.max(due, Date.now() - 200) + (chunk.length / relay.uploadRate) * 1000;
+        const wait = due - Date.now();
+        if (wait >= 2) await sleep(wait);
+      }
+      if (!relay.frozen) await write(target, chunk);
+    }
     try {
       for await (const chunk of client) {
         connection.burst += chunk.length;
@@ -95,14 +109,18 @@ export async function startRelay(t) {
         if (relay.frozen) continue;
         const uploading = connection.burst > uploadStart;
         if (uploading && relay.uploadForwardLimit !== null && connection.burst > relay.uploadForwardLimit) continue;
-        if (uploading && relay.uploadRate) {
-          // Windows 的定时器一次至少睡 15 毫秒左右，睡过头的补回来，最多补 200 毫秒
-          due = Math.max(due, Date.now() - 200) + (chunk.length / relay.uploadRate) * 1000;
-          const wait = due - Date.now();
-          if (wait >= 2) await sleep(wait);
-          if (relay.frozen) continue;
+        if (held > 0 || (uploading && relay.uploadBuffered)) {
+          held++;
+          last = last.then(async () => {
+            // 浏览器取消时会断开，收下的就不再转了
+            if (!target.destroyed) await slowly(chunk);
+            held--;
+          });
+        } else if (uploading) {
+          await slowly(chunk);
+        } else {
+          await write(target, chunk);
         }
-        await write(target, chunk);
       }
     } catch {
       // 连接断了

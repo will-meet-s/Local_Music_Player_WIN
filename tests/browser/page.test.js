@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import {
-  closeBrowsers, connect, enterCode, openBrowser, press, progress, ready, row, rows, status, upload, uploaded,
+  closeBrowsers, connect, enterCode, openBrowser, press, progress, ready, recorded, row, rows, status, upload,
+  uploaded,
 } from './lib/browser.js';
 import { MB, makeFile, workspace } from './lib/files.js';
 import { startHost } from './lib/host.js';
@@ -61,7 +62,7 @@ for (const viewport of [{ width: 360, height: 640 }, { width: 412, height: 915 }
     await press(page, 'songs', names.small, 'download');
     await phone.save(await phone.next(names.small));
     await status(page, 'songs', names.small, sent);
-    await sleep(1500);
+    await recorded(page);
     await page.reload();
     await ready(page);
     await status(page, 'songs', names.big, '下载过');

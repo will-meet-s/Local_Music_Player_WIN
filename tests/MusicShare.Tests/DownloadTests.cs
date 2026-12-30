@@ -139,6 +139,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.InRange(buffered, 0, 2 * 1024 * 1024);
     }
 
+    // TC-750-154、163
     [Theory]
     [InlineData(Small)]
     [InlineData(Medium)]
@@ -159,6 +160,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.False(status.TryGetProperty("sha256", out _));
     }
 
+    // TC-750-155
     [Fact]
     public async Task ConfirmedAfterTheTimeout_StillFinishes()
     {
@@ -273,6 +275,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal(expected, await State(download));
     }
 
+    // TC-750-156
     /// <summary>夸克的顺序：网页读一下；整首请求中途扔掉；探一个字节；分 3 段同时取。</summary>
     [Fact]
     public async Task QuarkSegments_AreDoneOnlyAfterTheLastOne()
@@ -297,6 +300,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal(Bytes("d.flac", Large), a.Concat(b).Concat(c).ToArray());
     }
 
+    // TC-750-157、163
     [Fact]
     public async Task MissingSegment_IsInterrupted_UntilItArrives()
     {
@@ -317,6 +321,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal("done", await State(download));
     }
 
+    // TC-750-158
     [Fact]
     public async Task Resuming_FromWhatWasReceived_IsDoneAfterTwoQuietSeconds()
     {
@@ -335,6 +340,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal(Bytes("d.flac", Large), head.Concat(tail).ToArray());
     }
 
+    // TC-750-159
     [Theory]
     [InlineData(Small)]
     [InlineData(Medium)]
@@ -357,6 +363,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal("done", await State(download));
     }
 
+    // TC-750-160
     [Fact]
     public async Task TwoDownloads_AreCountedSeparately()
     {
@@ -383,6 +390,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal("stalled interrupted", await State(second));
     }
 
+    // TC-750-161
     [Fact]
     public async Task Cancelled_WhileWaiting_GivesNothingAfterwards()
     {
@@ -399,6 +407,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal("cancelled", await State(download));
     }
 
+    // TC-750-161
     [Fact]
     public async Task Cancelled_WhileSending_DropsTheConnection()
     {
@@ -435,6 +444,7 @@ public sealed class DownloadTests : ServerFixture
             (await _browser.Json(HttpMethod.Get, $"api/transfers/{download.Id}")).Body);
     }
 
+    // TC-750-163
     [Theory]
     [InlineData(2.9, "waiting")]
     [InlineData(3.1, "active")]
@@ -452,6 +462,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal(expected, await State(download));
     }
 
+    // TC-750-163
     [Theory]
     [InlineData(29, 200)]
     [InlineData(31, 410)]
@@ -467,6 +478,7 @@ public sealed class DownloadTests : ServerFixture
         if (expected == 410) Assert.Equal("unknown", await State(download));
     }
 
+    // TC-750-164
     [Fact]
     public async Task Head_DoesNotChangeAnything()
     {
@@ -486,6 +498,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal("stalled not_confirmed", await State(download));
     }
 
+    // TC-750-164
     [Fact]
     public async Task Response_HasDownloadHeaders_AndTheChineseName()
     {
@@ -528,6 +541,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal(Bytes("a.mp3", Small)[start..end], await request.ReadAll());
     }
 
+    // TC-750-164
     [Theory]
     [InlineData("bytes=40960-")]
     [InlineData("bytes=50000-60000")]
@@ -543,6 +557,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal($"bytes */{Small}", request.Headers["Content-Range"]);
     }
 
+    // TC-750-164
     [Fact]
     public async Task IfRange_ThatDoesNotMatch_GivesTheWholeFile()
     {
@@ -560,6 +575,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal(Small, other.Length);
     }
 
+    // TC-750-164
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -579,6 +595,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal("failed file_missing", await State(download));
     }
 
+    // TC-750-164
     [Fact]
     public async Task SeventeenthConnection_IsRefused_AndTheOthersGoOn()
     {
@@ -597,6 +614,7 @@ public sealed class DownloadTests : ServerFixture
         foreach (var request in open) await request.DisposeAsync();
     }
 
+    // TC-750-165
     [Fact]
     public async Task Address_WorksOnlyForTheSessionThatAskedForIt()
     {
@@ -619,6 +637,7 @@ public sealed class DownloadTests : ServerFixture
         Assert.Equal(401, old.Status);
     }
 
+    // TC-750-126、183
     [Fact]
     public async Task SwitchingFolder_WhileWaiting_VoidsTheAddress()
     {
@@ -640,6 +659,7 @@ public sealed class DownloadTests : ServerFixture
             await Post(oldSong, Browser.NewId()));
     }
 
+    // TC-750-183
     [Fact]
     public async Task ActiveTransfers_DropsWhenTheWaitTimesOut()
     {

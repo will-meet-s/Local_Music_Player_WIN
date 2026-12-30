@@ -23,6 +23,7 @@ public sealed class QrMatrixTests
         return new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(source)))?.Text;
     }
 
+    // TC-750-034
     [Theory]
     [InlineData("https://192.168.1.20:48760/")]
     [InlineData("https://10.0.5.8:48769/")]

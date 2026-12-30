@@ -122,6 +122,23 @@ export async function ready(page) {
   }));
 }
 
+// 显示「电脑已发完」以后网页才写下载记录，写完会删掉 pending 里的这一条。马上刷新会打断它
+export async function recorded(page) {
+  const left = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('wmp');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      // 两个库一起读，等前面写 downloaded 的也写完
+      const pending = db.transaction(['pending', 'downloaded']).objectStore('pending').getAll();
+      pending.onsuccess = () => resolve(pending.result);
+      pending.onerror = () => reject(pending.error);
+      db.close();
+    };
+  }));
+  await until('下载记录写完', async () => (await left()).length === 0, { seen: left });
+}
+
 export async function closeBrowsers() {
   await (await shared)?.close();
   shared = null;

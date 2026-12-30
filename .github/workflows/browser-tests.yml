@@ -2,7 +2,7 @@
 name: browser-tests
 on:
   push:
-    branches: ['feature/mpc-750-lan-share']
+    branches: ['feature/**']
     paths: ['src/MusicShare/**', 'src/MusicCore/**', 'tests/browser/**', 'tests/MusicShare.TestHost/**', '.github/workflows/browser-tests.yml']
 jobs:
   browser:

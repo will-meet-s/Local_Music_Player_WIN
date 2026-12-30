@@ -79,6 +79,7 @@ public sealed class AuthApiTests : ServerFixture
         Assert.Equal(HttpStatusCode.NoContent, (await browser.Login(CodeOf(service))).Status);
     }
 
+    // TC-750-042
     [Fact]
     public async Task WrongCodes_CountDown_ThenLock()
     {
@@ -213,6 +214,7 @@ public sealed class AuthApiTests : ServerFixture
         Assert.Equal(HttpStatusCode.NoContent, (await again.Login(CodeOf(service))).Status);
     }
 
+    // TC-750-126
     [Fact]
     public async Task SwitchingFolder_KeepsCodeAndSession_ButChangesGeneration()
     {

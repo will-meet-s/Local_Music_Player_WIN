@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import {
-  check, closeBrowsers, connect, enterCode, openBrowser, press, progress, ready, row, rows, status, upload, uploaded,
+  check, closeBrowsers, connect, enterCode, openBrowser, press, progress, ready, recorded, row, rows, status, upload,
+  uploaded,
 } from './lib/browser.js';
 import { data, GB, MB, makeFile, workspace } from './lib/files.js';
 import { startHost } from './lib/host.js';
@@ -35,8 +36,7 @@ async function save(page, phone, name) {
   await download(page, name);
   await phone.save(await phone.next(name));
   await show(page, name, sent);
-  // 网页拿到哈希、写进记录
-  await sleep(1500);
+  await recorded(page);
 }
 
 async function reload(page) {
@@ -203,6 +203,7 @@ test('TC-750-181 网页关闭期间下载完', async (t) => {
   const second = await session.open();
   await ready(second);
   await show(second, D, new RegExp(`^(下载过|${sent})$`));
+  await recorded(second);
   await reload(second);
   await show(second, D, '下载过');
 
@@ -234,7 +235,11 @@ test('TC-750-182 浏览器不能保存记录', async (t) => {
       IDBFactory.prototype.open = () => { throw new DOMException('不能用', 'SecurityError'); };
     },
   });
-  await save(page, phone, A);
+  await download(page, A);
+  await phone.save(await phone.next(A));
+  await show(page, A, sent);
+  // 没有记录可以等。留出时间让网页拿到哈希、试着写，出错时能看到
+  await sleep(1500);
   await reload(page);
   await show(page, A, '未下载');
   assert.deepEqual(session.errors, []);

@@ -113,6 +113,7 @@ public sealed class UploadTests : ServerFixture
         (reply.Status, System.Text.RegularExpressions.Regex.Replace(reply.Body, @"\\u([0-9A-Fa-f]{4})",
             m => ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString()));
 
+    // TC-750-053
     [Theory]
     [InlineData("a.mp3")]
     [InlineData("改名A.mp3")]
@@ -134,6 +135,7 @@ public sealed class UploadTests : ServerFixture
         Assert.Contains("\"result\":\"exists\"", (await Status(browser, id)).Body);
     }
 
+    // TC-750-054
     [Fact]
     public async Task SameSizeDifferentContent_IsStored()
     {
@@ -169,6 +171,7 @@ public sealed class UploadTests : ServerFixture
         Assert.Equal(Bytes(101, 5), File.ReadAllBytes(InMusic("歌 (1).mp3")));
     }
 
+    // TC-750-058
     [Fact]
     public async Task NamesDifferingOnlyInCase_AreTheSameName()
     {
@@ -311,6 +314,7 @@ public sealed class UploadTests : ServerFixture
         Assert.Equal(new[] { saved }, Files());
     }
 
+    // TC-750-069
     [Theory]
     [InlineData("🎵歌.mp3")]
     [InlineData("한국어.mp3")]
@@ -325,6 +329,7 @@ public sealed class UploadTests : ServerFixture
         Assert.Equal(new[] { name }, Files());
     }
 
+    // TC-750-069
     [Fact]
     public async Task VeryLongName_IsCut_KeepingTheExtension()
     {
@@ -371,6 +376,7 @@ public sealed class UploadTests : ServerFixture
         Assert.Equal(HttpStatusCode.OK, (await browser.Upload("a.mp3", data)).Status);
     }
 
+    // TC-750-065
     [Fact]
     public async Task DiskSpace_CountsWhatOtherUploadsStillNeed()
     {

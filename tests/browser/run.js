@@ -1,5 +1,6 @@
 // 几个测试文件同时跑。多数时间在等 60 秒之类的时限，不占 CPU；太多会让传输变慢、误判超时。
-// 同时开着的宿主程序不能超过 10 个（软件只试 10 个固定端口）：4 个文件，其中 slow 同时跑 4 条、download 3 条
+// 同时开着的宿主程序不能超过 10 个（软件只试 10 个固定端口）：4 个文件，其中 slow 同时跑 4 条、download 3 条。
+// GitHub 的构建机慢，文件和用例都只同时跑 2 个
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +15,7 @@ const stages = [files.filter((name) => name !== 'load.test.js'), ['load.test.js'
 let failed = false;
 for (const stage of stages) {
   const { status } = spawnSync(process.execPath,
-    ['--test', '--test-concurrency=4', '--test-timeout=400000', ...reporters, ...process.argv.slice(2), ...stage],
+    ['--test', `--test-concurrency=${process.env.CI ? 2 : 4}`, '--test-timeout=400000', ...reporters, ...process.argv.slice(2), ...stage],
     { cwd: folder, stdio: 'inherit' });
   if (status !== 0) failed = true;
 }

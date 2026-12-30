@@ -75,6 +75,7 @@ public sealed class AuthTests
         Assert.All(tokens.Skip(1), t => Assert.True(store.IsValid(t)));
     }
 
+    // TC-750-042
     [Fact]
     public void FourWrongThenRight_IsAccepted_AndTheCountStartsOver()
     {
@@ -86,6 +87,7 @@ public sealed class AuthTests
         Assert.Equal(4, Wrong(limiter, 2).Remaining);
     }
 
+    // TC-750-042
     [Fact]
     public void FifthWrong_LocksThatDeviceForFiveMinutes()
     {

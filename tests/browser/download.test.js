@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { after, describe, test } from 'node:test';
 import {
-  check, closeBrowsers, connect, press, progress, ready, row, rows, status, watchStatus,
+  check, closeBrowsers, connect, press, progress, ready, recorded, row, rows, status, watchStatus,
 } from './lib/browser.js';
 import { data, GB, MB, makeFile, rename, sha256, workspace } from './lib/files.js';
 import { Api, startHost } from './lib/host.js';
@@ -41,7 +41,7 @@ async function downloadSelected(page, ...names) {
 }
 
 // 多数时间在等 60 秒的时限，同时跑
-describe('浏览器自己下载', { concurrency: 3 }, () => {
+describe('浏览器自己下载', { concurrency: process.env.CI ? 2 : 3 }, () => {
   test('TC-750-094 下载时文件已删除', async (t) => {
     const { work, session, page, phone } = await start(t, [data.A, data.B2, data.D, (f) => data.fmt(f, 'mp3')]);
     await fs.rm(path.join(work.music, B2));
@@ -122,21 +122,24 @@ describe('浏览器自己下载', { concurrency: 3 }, () => {
   test('TC-750-170 显示失败以后又取完', async (t) => {
     const { host, page, phone } = await start(t, [data.A, data.B2, data.D]);
     await downloadSelected(page, A, D);
-    const first = await phone.next(A);
+    // 按列表的顺序下载。Windows 和 Linux 排出来的不一样
+    const [one, two] = (await rows(page, 'songs')).map((r) => r.name).filter((n) => n !== B2);
+    const first = await phone.next(one);
     await phone.probe(first);
-    await show(page, A, notConfirmed, 75000);
+    await show(page, one, notConfirmed, 75000);
 
-    const second = await phone.next(D);
+    const second = await phone.next(two);
     await phone.probe(second);
-    await show(page, D, '等待浏览器确认');
+    await show(page, two, '等待浏览器确认');
     // 甲取到一半时显示传输中，停住的时间要够网页查到（排在后面的每 5 秒查一次）
     const part = await phone.part(first, MB);
-    await show(page, A, /^传输中/, 15000);
+    await show(page, one, /^传输中/, 15000);
     await part.rest();
-    await show(page, A, sent, 15000);
-    await show(page, D, '等待浏览器确认');
+    await show(page, one, sent, 15000);
+    await show(page, two, '等待浏览器确认');
     await phone.take(second);
-    await show(page, D, sent);
+    await show(page, two, sent);
+    await recorded(page);
     await page.reload();
     await ready(page);
     await show(page, A, '下载过');
@@ -164,19 +167,20 @@ describe('浏览器自己下载', { concurrency: 3 }, () => {
 
   test('TC-750-171 等待浏览器确认时取消', async (t) => {
     const { page, phone } = await start(t, [data.A, data.B2, data.D]);
-    // 先让 F-B2 成为「下载过」
-    await download(page, B2);
-    await phone.save(await phone.next(B2));
-    await show(page, B2, sent);
+    // 按列表的顺序下载：取消前两首，第三首接着开始。先让第二首成为「下载过」
+    const [one, two, last] = (await rows(page, 'songs')).map((r) => r.name);
+    await download(page, two);
+    await phone.save(await phone.next(two));
+    await show(page, two, sent);
+    await recorded(page);
     await page.reload();
     await ready(page);
-    await show(page, B2, '下载过');
+    await show(page, two, '下载过');
 
     await downloadSelected(page, A, B2, D);
-    const order = (await rows(page, 'songs')).map((r) => r.name).filter((n) => n !== D);
     const urls = [];
-    const initial = { [A]: '未下载', [B2]: '下载过' };
-    for (const name of order) {
+    const initial = { [one]: '未下载', [two]: '下载过' };
+    for (const name of [one, two]) {
       const url = await phone.next(name);
       urls.push(url);
       await phone.probe(url);
@@ -184,14 +188,14 @@ describe('浏览器自己下载', { concurrency: 3 }, () => {
       await press(page, 'songs', name, 'cancel');
       await show(page, name, initial[name], 5000);
     }
-    await phone.next(D);
+    await phone.next(last);
 
     for (const url of urls) assert.equal(await phone.refused(url), 410);
     await sleep(6000);
-    for (const name of order) assert.equal((await row(page, 'songs', name)).status, initial[name]);
+    for (const name of [one, two]) assert.equal((await row(page, 'songs', name)).status, initial[name]);
     await page.reload();
     await ready(page);
-    await show(page, A, '未下载');
+    await show(page, one, '未下载');
   });
 
   test('TC-750-172 传输中取消', async (t) => {
@@ -245,6 +249,7 @@ describe('浏览器自己下载', { concurrency: 3 }, () => {
     await show(page, A, '未下载', 10000);
     relay.restore();
     await show(page, A, sent, 20000);
+    await recorded(page);
     await page.reload();
     await ready(page);
     await show(page, A, '下载过');

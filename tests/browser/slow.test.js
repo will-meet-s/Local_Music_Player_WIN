@@ -1,6 +1,5 @@
 // 网速慢、内容发完以后断网（设计 v1.3.12）
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import {
@@ -31,7 +30,7 @@ const allSent = (page, name) => status(page, 'uploads', name, '传输中 100%', 
 const transferring = /^传输中 \d+%$/;
 
 // 多数时间在等 60 秒的时限，同时跑
-describe('网速慢和发完后断网', { concurrency: 4 }, () => {
+describe('网速慢和发完后断网', { concurrency: process.env.CI ? 2 : 4 }, () => {
   test('TC-750-199 内容发完后一直连不上', async (t) => {
     const { work, relay, page } = await start(t);
     relay.onUploadReply = () => relay.cut();
@@ -58,31 +57,23 @@ describe('网速慢和发完后断网', { concurrency: 4 }, () => {
     const api = await Api.login(host);
     const partial = async () => (await tree(work.music)).filter((n) => n.endsWith('.part')).length;
 
-    // 第 1 步。从报告 100% 到电脑收完要有 12 秒以上，网页才来得及查两次状态；不够就降低限速重做
-    let gap = 0;
-    let rate = 0.4e6;
-    for (; ; rate /= 2) {
-      relay.uploadRate = rate;
-      await upload(page, await data.B2(work.client));
-      await allSent(page, B2);
-      const from = Date.now();
-      const watch = watchStatus(page, 'uploads', B2, 1000);
-      await uploaded(page, B2, 120000);
-      gap = Date.now() - from;
-      await watch.stop();
-      t.diagnostic(`限速 ${rate / 1e6} MB/s：从报告 100% 到电脑收完 ${(gap / 1000).toFixed(1)} 秒`);
-      for (const { status: text, buttons } of watch.seen.slice(0, -1)) {
-        assert.match(text, transferring);
-        assert.deepEqual(buttons, ['取消']);
-      }
-      assert.equal(watch.seen.at(-1).status, '已上传完成');
-      if (gap >= 12000) break;
-      assert.ok(rate > 0.06e6, '降低限速后仍然不到 12 秒');
-      // 重做：网页和电脑都回到开始的样子
-      await fs.rm(path.join(work.music, B2));
-      await page.reload();
-      await page.locator('#connected').waitFor();
+    // 第 1 步。转发程序先全部收下，再慢慢转给电脑：从报告 100% 到电脑收完约 20 秒。
+    // 要有 12 秒以上，网页才来得及查两次状态
+    Object.assign(relay, { uploadBuffered: true, uploadRate: 0.3e6 });
+    await upload(page, await data.B2(work.client));
+    await allSent(page, B2);
+    const from = Date.now();
+    const watch = watchStatus(page, 'uploads', B2, 1000);
+    await uploaded(page, B2, 120000);
+    const gap = Date.now() - from;
+    await watch.stop();
+    t.diagnostic(`从报告 100% 到电脑收完 ${(gap / 1000).toFixed(1)} 秒`);
+    for (const { status: text, buttons } of watch.seen.slice(0, -1)) {
+      assert.match(text, transferring);
+      assert.deepEqual(buttons, ['取消']);
     }
+    assert.equal(watch.seen.at(-1).status, '已上传完成');
+    assert.ok(gap >= 12000, `只隔了 ${gap} 毫秒，这次结果不算`);
 
     // 第 2 步：报告 100%、电脑还没收完时取消
     await upload(page, await data.B(work.client));
@@ -95,8 +86,8 @@ describe('网速慢和发完后断网', { concurrency: 4 }, () => {
     assert.ok(cancelled.texts().every((s) => !s.startsWith('失败')));
     assert.deepEqual(await tree(work.music), [B2]);
 
-    // 第 3 步：限速减半，拦下状态查询，出现「正在确认结果」后放行
-    relay.uploadRate = rate / 2;
+    // 第 3 步：再慢一些，拦下状态查询，出现「正在确认结果」后放行
+    relay.uploadRate = 0.2e6;
     await upload(page, await data.B3(work.client));
     await allSent(page, A);
     await page.evaluate(() => {

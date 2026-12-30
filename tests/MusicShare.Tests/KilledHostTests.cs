@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using System.Text;
 using System.Text.Json;
 using MusicCore.Library;
 
@@ -14,16 +13,11 @@ public sealed class KilledHostTests : IDisposable
 
     private readonly TempFolder _data = new();
     private readonly TempFolder _music = new();
-    private readonly List<Process> _processes = new();
+    private readonly List<HostProcess> _hosts = new();
 
     public void Dispose()
     {
-        foreach (var process in _processes)
-        {
-            if (!process.HasExited) process.Kill();
-            process.WaitForExit();
-            process.Dispose();
-        }
+        foreach (var host in _hosts) host.Dispose();
         _data.Dispose();
         _music.Dispose();
     }
@@ -41,8 +35,7 @@ public sealed class KilledHostTests : IDisposable
             var upload = browser.Send(HttpMethod.Put, $"api/uploads/{id}?name=big.flac", content: half);
             await WaitUntil(async () => await Sent(browser, id) == Size / 2);
 
-            first.Kill();
-            await first.WaitForExitAsync();
+            await first.Kill();
             half.Release();
             await Assert.ThrowsAsync<HttpRequestException>(() => upload);
         }
@@ -65,29 +58,11 @@ public sealed class KilledHostTests : IDisposable
         }
     }
 
-    private async Task<(Process Process, Browser Browser)> Start()
+    private async Task<(HostProcess Host, Browser Browser)> Start()
     {
-        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            StandardOutputEncoding = new UTF8Encoding(false)
-        };
-        foreach (var argument in new[]
-                 {
-                     Path.Combine(AppContext.BaseDirectory, "MusicShare.TestHost.dll"),
-                     "--data-dir", _data.Path, "--folder", _music.Path, "--loopback"
-                 })
-            start.ArgumentList.Add(argument);
-        var process = Process.Start(start)!;
-        _processes.Add(process);
-
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        var line = JsonDocument.Parse((await process.StandardOutput.ReadLineAsync(timeout.Token))!).RootElement;
-        Assert.Equal("None", line.GetProperty("error").GetString());
-        var browser = new Browser(new Uri(line.GetProperty("url").GetString()!));
-        Assert.Equal(HttpStatusCode.NoContent, (await browser.Login(line.GetProperty("code").GetString()!)).Status);
-        return (process, browser);
+        var host = await HostProcess.Start(_data.Path, _music.Path);
+        _hosts.Add(host);
+        return (host, await host.Login());
     }
 
     private string[] Files() => Directory.GetFiles(_music.Path, "*", SearchOption.AllDirectories)
