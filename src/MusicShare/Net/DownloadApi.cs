@@ -71,15 +71,11 @@ internal sealed partial class DownloadApi
 
     private async Task RegisterAsync(HttpContext context)
     {
-        string? song = null, id = null;
-        using (var document = await ShareApi.ReadJsonAsync(context, _time))
-        {
-            if (document is { RootElement.ValueKind: JsonValueKind.Object })
-            {
-                song = StringOf(document.RootElement, "song");
-                id = StringOf(document.RootElement, "transfer");
-            }
-        }
+        var wanted = await ShareApi.ReadJsonAsync(context, _time, root =>
+            StringOf(root, "song") is { } song && StringOf(root, "transfer") is { } transfer
+                ? new Wanted(song, transfer)
+                : null);
+        var (song, id) = (wanted?.Song, wanted?.Transfer);
         var session = SessionOf(context);
         if (!TransferRegistry.IsId(song) || !TransferRegistry.IsId(id) || _transfers.Find(id!, session) is not null)
         {
@@ -370,16 +366,13 @@ internal sealed partial class DownloadApi
     }
 
     /// <returns>请求体不是 1～100 个编号时为 null。</returns>
-    private async Task<string[]?> ReadIdsAsync(HttpContext context)
-    {
-        using var document = await ShareApi.ReadJsonAsync(context, _time);
-        if (document is not { RootElement.ValueKind: JsonValueKind.Object } ||
-            !document.RootElement.TryGetProperty("ids", out var ids) || ids.ValueKind != JsonValueKind.Array ||
-            ids.GetArrayLength() is < 1 or > MaxStatusIds ||
-            ids.EnumerateArray().Any(id => id.ValueKind != JsonValueKind.String))
-            return null;
-        return ids.EnumerateArray().Select(id => id.GetString()!).ToArray();
-    }
+    private Task<string[]?> ReadIdsAsync(HttpContext context) =>
+        ShareApi.ReadJsonAsync(context, _time, root =>
+            root.TryGetProperty("ids", out var ids) && ids.ValueKind == JsonValueKind.Array &&
+            ids.GetArrayLength() is >= 1 and <= MaxStatusIds &&
+            ids.EnumerateArray().All(id => id.ValueKind == JsonValueKind.String)
+                ? ids.EnumerateArray().Select(id => id.GetString()!).ToArray()
+                : null);
 
     /// <returns>打不开或实际在音乐文件夹外面时为 null。</returns>
     private FileStream? Open(string folder, string path)
@@ -405,6 +398,8 @@ internal sealed partial class DownloadApi
         _checkFolder();
         return ShareApi.WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "folder_unavailable");
     }
+
+    private sealed record Wanted(string Song, string Transfer);
 
     private static string? StringOf(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String

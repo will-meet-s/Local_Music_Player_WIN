@@ -735,6 +735,26 @@ public sealed class UploadTests : ServerFixture
         await WaitUntil(() => service.Snapshot.ActiveTransfers == 0);
     }
 
+    /// <summary>SEC-02 兜底：同一种异常一分钟内发生多少次都只记一条。</summary>
+    [Fact]
+    public async Task RepeatedServerErrors_AreLoggedOncePerMinute()
+    {
+        var (_, browser) = await Ready();
+        _brokenFreeSpace = true;
+        int Errors()
+        {
+            lock (_log) return _log.Count(m => m == "请求处理出错: InvalidOperationException");
+        }
+
+        for (var i = 0; i < 100; i++)
+            Assert.Equal(HttpStatusCode.InternalServerError, (await browser.Upload("a.mp3", Bytes(10, 1))).Status);
+        Assert.Equal(1, Errors());
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(HttpStatusCode.InternalServerError, (await browser.Upload("a.mp3", Bytes(10, 1))).Status);
+        Assert.Equal(2, Errors());
+    }
+
     /// <summary>内容已经全部收到、还在收尾时发生的事。</summary>
     private async Task<(ShareService Service, Browser Browser, RawRequest Request, string Id)> Received()
     {

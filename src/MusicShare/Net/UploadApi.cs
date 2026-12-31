@@ -50,34 +50,35 @@ internal sealed class UploadApi
 
     private async Task CheckAsync(HttpContext context)
     {
-        string? rawName, sha256 = null;
-        long size;
-        using (var document = await ShareApi.ReadJsonAsync(context, _time))
+        if (await ShareApi.ReadJsonAsync(context, _time, ReadCheck) is not { } asked)
         {
-            if (document is not { RootElement.ValueKind: JsonValueKind.Object } ||
-                !document.RootElement.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String ||
-                !document.RootElement.TryGetProperty("size", out var length) || length.ValueKind != JsonValueKind.Number ||
-                !length.TryGetInt64(out size) || size < 0)
-            {
-                await Reply.BadRequest.WriteAsync(context);
-                return;
-            }
-            rawName = name.GetString();
-            if (document.RootElement.TryGetProperty("sha256", out var hash) && hash.ValueKind != JsonValueKind.Null)
-            {
-                sha256 = hash.ValueKind == JsonValueKind.String ? hash.GetString() : null;
-                if (sha256 is not { Length: 64 } || !sha256.All(char.IsAsciiHexDigit))
-                {
-                    await Reply.BadRequest.WriteAsync(context);
-                    return;
-                }
-                sha256 = sha256.ToLowerInvariant();
-            }
+            await Reply.BadRequest.WriteAsync(context);
+            return;
         }
 
-        var reply = await CheckFileAsync(_folder(), rawName!, size, sha256, context.RequestAborted);
+        var reply = await CheckFileAsync(_folder(), asked.Name, asked.Size, asked.Sha256, context.RequestAborted);
         _hashes.Save();
         await reply.WriteAsync(context);
+    }
+
+    /// <param name="Sha256">小写；网页还没算时为 null。</param>
+    private sealed record CheckRequest(string Name, long Size, string? Sha256);
+
+    private static CheckRequest? ReadCheck(JsonElement root)
+    {
+        if (!root.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String ||
+            !root.TryGetProperty("size", out var length) || length.ValueKind != JsonValueKind.Number ||
+            !length.TryGetInt64(out var size) || size < 0)
+            return null;
+
+        string? sha256 = null;
+        if (root.TryGetProperty("sha256", out var hash) && hash.ValueKind != JsonValueKind.Null)
+        {
+            sha256 = hash.ValueKind == JsonValueKind.String ? hash.GetString() : null;
+            if (sha256 is not { Length: 64 } || !sha256.All(char.IsAsciiHexDigit)) return null;
+            sha256 = sha256.ToLowerInvariant();
+        }
+        return new CheckRequest(name.GetString()!, size, sha256);
     }
 
     private async Task<Reply> CheckFileAsync(FolderState folder, string rawName, long size, string? sha256,

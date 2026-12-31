@@ -98,14 +98,11 @@ internal sealed class SongApi
     }
 
     /// <returns>请求体不是 1～20 个编号时为 null。</returns>
-    private async Task<string[]?> ReadIdsAsync(HttpContext context)
-    {
-        using var document = await ShareApi.ReadJsonAsync(context, _time);
-        if (document is not { RootElement.ValueKind: JsonValueKind.Object } ||
-            !document.RootElement.TryGetProperty("ids", out var ids) || ids.ValueKind != JsonValueKind.Array ||
-            ids.GetArrayLength() is < 1 or > MaxIds ||
-            ids.EnumerateArray().Any(id => id.ValueKind != JsonValueKind.String))
-            return null;
-        return ids.EnumerateArray().Select(id => id.GetString()!).ToArray();
-    }
+    private Task<string[]?> ReadIdsAsync(HttpContext context) =>
+        ShareApi.ReadJsonAsync(context, _time, root =>
+            root.TryGetProperty("ids", out var ids) && ids.ValueKind == JsonValueKind.Array &&
+            ids.GetArrayLength() is >= 1 and <= MaxIds &&
+            ids.EnumerateArray().All(id => id.ValueKind == JsonValueKind.String)
+                ? ids.EnumerateArray().Select(id => id.GetString()!).ToArray()
+                : null);
 }

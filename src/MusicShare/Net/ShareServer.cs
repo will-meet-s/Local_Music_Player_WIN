@@ -157,7 +157,8 @@ internal sealed class ShareServer : IAsyncDisposable
                 // 关闭功能时电脑自己断开的请求。没有被断开时的 IOException（如磁盘错误）照常记录
                 if (e is IOException && await IsAbortedAsync(context)) return;
 
-                report("请求处理出错", e);
+                // 别人能反复触发出错时，同一种异常一分钟只记一条
+                if (gate.Limiter.Allow($"error:{e.GetType().FullName}")) report("请求处理出错", e);
                 if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status500InternalServerError;
             }
         });

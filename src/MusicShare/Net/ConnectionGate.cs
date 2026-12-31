@@ -10,20 +10,20 @@ namespace MusicShare.Net;
 /// </summary>
 internal sealed class ConnectionGate
 {
-    private static readonly TimeSpan RejectLogInterval = TimeSpan.FromMinutes(1);
-    private const int MaxRejectedSourcesRemembered = 256;
-
     private readonly TimeProvider _time;
     private readonly Action<string> _log;
     private readonly ConcurrentDictionary<ConnectionContext, bool> _open = new();
-    private readonly Dictionary<IPAddress, DateTimeOffset> _rejectedAt = new();
     private volatile IReadOnlyList<LanAddress> _shown = Array.Empty<LanAddress>();
 
     public ConnectionGate(TimeProvider time, Action<string> log)
     {
         _time = time;
         _log = log;
+        Limiter = new LogLimiter(time);
     }
+
+    /// <summary>限制别人能触发的日志，本次开启的几处日志共用。</summary>
+    public LogLimiter Limiter { get; }
 
     public IReadOnlyList<LanAddress> Shown => _shown;
 
@@ -87,16 +87,7 @@ internal sealed class ConnectionGate
 
     private void LogRejected(ConnectionContext connection)
     {
-        if (connection.RemoteEndPoint is not IPEndPoint remote) return;
-
-        var now = _time.GetUtcNow();
-        lock (_rejectedAt)
-        {
-            if (_rejectedAt.TryGetValue(remote.Address, out var last) && now - last < RejectLogInterval) return;
-            // 来源可以伪装成很多个，表不能一直长
-            if (_rejectedAt.Count >= MaxRejectedSourcesRemembered) _rejectedAt.Clear();
-            _rejectedAt[remote.Address] = now;
-        }
-        _log($"拒绝来源 {remote.Address}");
+        if (connection.RemoteEndPoint is IPEndPoint remote && Limiter.Allow($"reject:{remote.Address}"))
+            _log($"拒绝来源 {remote.Address}");
     }
 }

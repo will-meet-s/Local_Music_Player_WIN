@@ -124,7 +124,10 @@ internal sealed class ShareApi
 
     private async Task LoginAsync(HttpContext context)
     {
-        var code = await ReadCodeAsync(context);
+        var code = await ReadJsonAsync(context, _time, root =>
+            root.TryGetProperty("code", out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString()
+                : null);
         // 格式不对不算输错一次（设计 5.1）
         if (!AccessCode.IsWellFormed(code))
         {
@@ -158,29 +161,32 @@ internal sealed class ShareApi
         }
     }
 
-    /// <returns>请求体不是 <c>{"code":"…"}</c> 时为 null。</returns>
-    private async Task<string?> ReadCodeAsync(HttpContext context)
-    {
-        using var document = await ReadJsonAsync(context, _time);
-        return document is { RootElement.ValueKind: JsonValueKind.Object } &&
-               document.RootElement.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String
-            ? code.GetString()
-            : null;
-    }
-
     /// <summary>
-    /// 读 JSON 请求体。所有读 JSON 的接口都用它：没有时限的话，只发一半的请求一直占着连接，
+    /// 读 JSON 请求体并取出要用的值。所有读 JSON 的接口都用它：没有时限的话，只发一半的请求一直占着连接，
     /// 一台设备不用访问码就能占满全部连接，别人打不开网页。
+    /// <para>取值也在这里做：JSON 语法没问题、但字符串或属性名里有不完整的 Unicode 字符时，
+    /// 到取值时才抛异常，各接口自己取的话会变成 500。</para>
     /// </summary>
-    /// <returns>请求体不是 JSON 时为 null。</returns>
+    /// <param name="read">只从对象里取值，取不出要的东西返回 null。</param>
+    /// <returns>请求体不是 JSON 对象、<paramref name="read"/> 返回 null 或含不完整的 Unicode 字符时为 null。</returns>
     /// <exception cref="Microsoft.AspNetCore.Http.BadHttpRequestException">超时（408）或超过大小上限（413）。</exception>
-    public static async Task<JsonDocument?> ReadJsonAsync(HttpContext context, TimeProvider time)
+    public static async Task<T?> ReadJsonAsync<T>(HttpContext context, TimeProvider time,
+        Func<JsonElement, T?> read) where T : class
     {
         using var timeout = new CancellationTokenSource(JsonReadTimeout, time);
         using var either = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, context.RequestAborted);
         try
         {
-            return await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: either.Token);
+            using var document = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: either.Token);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return null;
+            try
+            {
+                return read(document.RootElement);
+            }
+            catch (InvalidOperationException)
+            {
+                return null;
+            }
         }
         catch (JsonException)
         {
