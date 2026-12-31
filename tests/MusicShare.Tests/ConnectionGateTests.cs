@@ -1,3 +1,4 @@
+using System.IO.Pipelines;
 using System.Net;
 using Microsoft.AspNetCore.Connections;
 using MusicShare.Net;
@@ -42,7 +43,30 @@ public sealed class ConnectionGateTests
     [InlineData("::ffff:192.168.1.77")]
     public void Ipv6Sources_AreRejected(string remote) => Assert.False(Allowed("192.168.1.20", 24, remote));
 
-    private static DefaultConnectionContext Connection(string local, string remote) => new()
+    private sealed record Duplex(PipeReader Input, PipeWriter Output) : IDuplexPipe;
+
+    /// <summary>发送缓冲只有 16 字节，不读就写不下去；<see cref="Aborted"/> 在断开时当场置位。</summary>
+    private sealed class FakeConnection : DefaultConnectionContext
+    {
+        public FakeConnection()
+        {
+            Sent = new Pipe(new PipeOptions(pauseWriterThreshold: 16, resumeWriterThreshold: 8,
+                useSynchronizationContext: false));
+            Transport = new Duplex(new Pipe().Reader, Sent.Writer);
+        }
+
+        public Pipe Sent { get; }
+
+        public bool Aborted { get; private set; }
+
+        public override void Abort(ConnectionAbortedException abortReason)
+        {
+            Aborted = true;
+            base.Abort(abortReason);
+        }
+    }
+
+    private static FakeConnection Connection(string local, string remote) => new()
     {
         LocalEndPoint = new IPEndPoint(IPAddress.Parse(local), 48760),
         RemoteEndPoint = new IPEndPoint(IPAddress.Parse(remote), 50000)
@@ -89,6 +113,116 @@ public sealed class ConnectionGateTests
         Assert.True(connection.ConnectionClosed.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)));
         release.SetResult();
         await running;
+    }
+
+    /// <summary>SEC-01：写不下去满 15 秒就断开；别的接口放宽以后按放宽的算。</summary>
+    [Theory]
+    [InlineData(15, null)]
+    [InlineData(300, 300)]
+    public async Task StalledWrite_IsAbortedAfterTheLimit(int seconds, int? widened)
+    {
+        var time = new ManualTimeProvider();
+        var gate = Gate(new List<string>(), time);
+        var connection = Connection("192.168.1.20", "192.168.1.77");
+        var release = new TaskCompletionSource();
+        var running = gate.RunAsync(connection, async c =>
+        {
+            if (widened is { } value)
+                c.Features.Get<ResponseStallLimit>()!.Value = TimeSpan.FromSeconds(value);
+            _ = c.Transport.Output.WriteAsync(new byte[64]);
+            await release.Task;
+        });
+
+        time.Advance(TimeSpan.FromSeconds(seconds) - TimeSpan.FromMilliseconds(1));
+        Assert.False(connection.Aborted);
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.True(connection.Aborted);
+
+        release.SetResult();
+        await running;
+    }
+
+    /// <summary>对方收走了内容就停止计时：同一条连接用多久都不受影响。</summary>
+    [Fact]
+    public async Task WriteThatGoesThrough_StopsTheTimer()
+    {
+        var time = new ManualTimeProvider();
+        var gate = Gate(new List<string>(), time);
+        var connection = Connection("192.168.1.20", "192.168.1.77");
+        var release = new TaskCompletionSource();
+        var written = new TaskCompletionSource();
+        var running = gate.RunAsync(connection, async c =>
+        {
+            await c.Transport.Output.WriteAsync(new byte[64]);
+            written.SetResult();
+            await release.Task;
+        });
+
+        var read = await connection.Sent.Reader.ReadAsync();
+        connection.Sent.Reader.AdvanceTo(read.Buffer.End);
+        await written.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        time.Advance(TimeSpan.FromHours(1));
+        Assert.False(connection.Aborted);
+
+        release.SetResult();
+        await running;
+    }
+
+    /// <summary>处理结束后缓冲里还可能有没发出去的：过了时限还没关掉的连接要断开。</summary>
+    [Fact]
+    public async Task AfterTheConnectionIsHandled_ItIsAbortedOnceTheLimitPasses()
+    {
+        var time = new ManualTimeProvider();
+        var gate = Gate(new List<string>(), time);
+        var connection = Connection("192.168.1.20", "192.168.1.77");
+        var transport = connection.Transport;
+
+        await gate.RunAsync(connection, c =>
+        {
+            c.Features.Get<ResponseStallLimit>()!.Value = TimeSpan.FromMinutes(5);
+            return Task.CompletedTask;
+        });
+
+        Assert.Same(transport, connection.Transport);
+        time.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromMilliseconds(1));
+        await Task.Delay(100);
+        Assert.False(connection.Aborted);
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.True(connection.ConnectionClosed.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)));
+    }
+
+    /// <summary>每个来源 48 个；没通过网段检查的不计数。</summary>
+    [Fact]
+    public async Task EachSource_IsLimitedSeparately()
+    {
+        var log = new List<string>();
+        var gate = Gate(log, new ManualTimeProvider());
+        var release = new TaskCompletionSource();
+        var reached = 0;
+        var running = new List<Task>();
+        Task Run(string source) => gate.RunAsync(Connection("192.168.1.20", source), _ =>
+        {
+            reached++;
+            return release.Task;
+        });
+
+        for (var i = 0; i < 48; i++) running.Add(Run("192.168.1.77"));
+        var extra = Connection("192.168.1.20", "192.168.1.77");
+        await gate.RunAsync(extra, _ => throw new InvalidOperationException("超过上限的连接不该走到这里"));
+        Assert.True(extra.Aborted);
+        Assert.Equal("来源 192.168.1.77 的连接数达到上限", Assert.Single(log));
+
+        running.Add(Run("192.168.1.78"));
+        Assert.Equal(49, reached);
+
+        release.SetResult();
+        await Task.WhenAll(running);
+
+        release = new TaskCompletionSource();
+        var again = Run("192.168.1.77");
+        Assert.Equal(50, reached);
+        release.SetResult();
+        await again;
     }
 
     [Theory]

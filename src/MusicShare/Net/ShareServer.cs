@@ -106,7 +106,9 @@ internal sealed class ShareServer : IAsyncDisposable
             kestrel.AddServerHeader = false;
             kestrel.Limits.MaxRequestBodySize = 64 * 1024;
             kestrel.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(15);
-            kestrel.Limits.MaxConcurrentConnections = 100;
+            // 单个来源另有上限（ConnectionGate），一台设备占不满
+            kestrel.Limits.MaxConcurrentConnections = 200;
+            kestrel.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(30);
             // 最低速率限制关掉，超时由各个接口自己控制（设计 4.9）
             kestrel.Limits.MinRequestBodyDataRate = null;
             kestrel.Limits.MinResponseDataRate = null;
@@ -126,6 +128,9 @@ internal sealed class ShareServer : IAsyncDisposable
         var app = builder.Build();
         app.Use(async (context, next) =>
         {
+            // 同一条连接上一个请求可能放宽过时限（下载），每个请求从默认值开始
+            context.Features.Get<ResponseStallLimit>()!.Value = ResponseStallLimit.Default;
+
             var headers = context.Response.Headers;
             headers["Content-Security-Policy"] = ContentSecurityPolicy;
             headers["X-Content-Type-Options"] = "nosniff";

@@ -250,6 +250,8 @@ internal sealed partial class DownloadApi
         // 进度按写进系统缓冲的量算。缓冲默认能涨到几兆，一首歌才几兆：手机没收到多少就显示发了大半，
         // 甚至误显示「电脑已发完」。限小只能缩小误差，手机端的接收缓冲仍在（设计 v1.3.11）
         socket.SendBufferSize = SendBufferSize;
+        // 发完以后不改回默认值：最后几十 KB 可能还在缓冲里，改回去会截断暂停中的下载
+        context.Features.Get<ResponseStallLimit>()!.Value = WriteTimeout;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             context.RequestAborted, closed, request.Download.Abort.Token, folder.Replaced);
         // 电脑端自己要收回这个下载：用户取消、换文件夹

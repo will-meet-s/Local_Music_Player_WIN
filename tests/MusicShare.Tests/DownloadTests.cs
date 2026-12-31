@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -150,6 +150,48 @@ public sealed class DownloadTests : ServerFixture
             document.RootElement.GetProperty("results")[0].GetProperty("sha256").GetString());
     }
 
+    /// <summary>SEC-01：放开到 5 分钟的下载，暂停 4 分钟后继续，内容完整。</summary>
+    [Fact]
+    public async Task PausedForFourMinutes_ThenResumed_IsComplete()
+    {
+        await Ready(("d.flac", Large));
+        var download = await Register("d.flac");
+        await Probe(download);
+        await using var request = await Get(download);
+        // 客户端不读，电脑端写不下去
+        await WaitUntil(() => _service.Downloads!.OpenConnections == 1);
+        await Task.Delay(1000);
+
+        _time.Advance(TimeSpan.FromMinutes(4));
+
+        var received = await request.ReadAll();
+        Assert.True(Bytes("d.flac", Large).AsSpan().SequenceEqual(received));
+    }
+
+    /// <summary>
+    /// SEC-01：电脑端这边已经处理完请求，还有一部分没被收走。时限不能改回 15 秒，
+    /// 否则暂停一会儿的下载会缺最后一段。
+    /// </summary>
+    [Fact]
+    public async Task UnreadTailAfterTheRequestEnded_SurvivesAOneMinutePause()
+    {
+        await Ready(("a.mp3", Medium));
+        var download = await Register("a.mp3");
+        await Probe(download);
+        await WaitUntil(() => _time.HasTimer(TimeSpan.FromMinutes(5)));
+        await using var request = await Get(download);
+        var head = await request.Read(Medium - 300 * 1024);
+        await Settled();
+        // 处理结束后的时限还是下载的 5 分钟：试探和这一次各留下一个计时器
+        await WaitUntil(() => _time.Timers(TimeSpan.FromMinutes(5)) == 2);
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await Task.Delay(500);
+
+        var all = head.Concat(await request.ReadAll()).ToArray();
+        Assert.True(Bytes("a.mp3", Medium).AsSpan().SequenceEqual(all));
+    }
+
     [Fact]
     public async Task SentStaysCloseToWhatThePhoneReceived()
     {
@@ -272,8 +314,13 @@ public sealed class DownloadTests : ServerFixture
     {
         await Ready(("a.mp3", Small));
         var download = await Register("a.mp3");
-        if (!firstRequest) await Probe(download);
         var writeTimeout = TimeSpan.FromMinutes(5);
+        if (!firstRequest)
+        {
+            await Probe(download);
+            // 试探那条连接收尾时也建一个 5 分钟的计时器，等它建好再开始数
+            await WaitUntil(() => _time.HasTimer(writeTimeout));
+        }
         using var stopped = new ManualResetEventSlim();
         using var closed = new ManualResetEventSlim();
         var changes = 0;
@@ -727,8 +774,8 @@ public sealed class DownloadTests : ServerFixture
         var download = await Register("d.flac");
         await Probe(download);
         await using var request = await Get(download);
-        // 客户端不读，电脑端写不下去
-        await WaitUntil(() => _time.HasTimer(TimeSpan.FromMinutes(5)));
+        // 客户端不读，电脑端写不下去。试探那条连接自己留着一个 5 分钟的计时器
+        await WaitUntil(() => _time.Timers(TimeSpan.FromMinutes(5)) >= 2);
         await Task.Delay(500);
 
         _time.Advance(TimeSpan.FromMinutes(5));

@@ -103,6 +103,8 @@ internal sealed partial class DownloadApi
         // 最后一次写入不看连接（设计 v1.3.13）
         using var lastWriting = CancellationTokenSource.CreateLinkedTokenSource(revoked.Token, idle.Token);
 
+        // 发完以后不改回默认值，理由同 SendAsync
+        context.Features.Get<ResponseStallLimit>()!.Value = DirectWriteTimeout;
         await response.StartAsync(stop.Token);
         await response.Body.FlushAsync(stop.Token);
 

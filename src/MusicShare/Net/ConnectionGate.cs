@@ -7,12 +7,19 @@ namespace MusicShare.Net;
 
 /// <summary>
 /// 在 TLS 握手之前按来源过滤（NFR-004、设计 4.2、5.2）：没通过的连接接触不到网页和任何接口。
+/// 通过的连接限制每个来源的个数，对方收不走内容就断开（SEC-01）。
 /// </summary>
 internal sealed class ConnectionGate
 {
+    /// <summary>
+    /// 网页一次只传一首，下载程序每首最多 16 个连接，上一首没断完时最多 32 个，再加网页自己约 6 个。
+    /// </summary>
+    private const int MaxConnectionsPerSource = 48;
+
     private readonly TimeProvider _time;
     private readonly Action<string> _log;
     private readonly ConcurrentDictionary<ConnectionContext, bool> _open = new();
+    private readonly Dictionary<IPAddress, int> _perSource = new();
     private volatile IReadOnlyList<LanAddress> _shown = Array.Empty<LanAddress>();
 
     public ConnectionGate(TimeProvider time, Action<string> log)
@@ -73,12 +80,73 @@ internal sealed class ConnectionGate
                 connection.Abort();
                 return;
             }
-            await next(connection);
+
+            var source = ((IPEndPoint)connection.RemoteEndPoint!).Address;
+            if (!Enter(source))
+            {
+                if (Limiter.Allow($"limit:{source}")) _log($"来源 {source} 的连接数达到上限");
+                connection.Abort();
+                return;
+            }
+            try
+            {
+                await RunStallLimitedAsync(connection, next);
+            }
+            finally
+            {
+                Leave(source);
+            }
         }
         finally
         {
             _open.TryRemove(connection, out _);
         }
+    }
+
+    private bool Enter(IPAddress source)
+    {
+        lock (_perSource)
+        {
+            var open = _perSource.GetValueOrDefault(source);
+            if (open >= MaxConnectionsPerSource) return false;
+            _perSource[source] = open + 1;
+            return true;
+        }
+    }
+
+    private void Leave(IPAddress source)
+    {
+        lock (_perSource)
+        {
+            if (--_perSource[source] == 0) _perSource.Remove(source);
+        }
+    }
+
+    private async Task RunStallLimitedAsync(ConnectionContext connection, ConnectionDelegate next)
+    {
+        var transport = connection.Transport;
+        var limit = new ResponseStallLimit();
+        using var limited = new StallLimitedPipe(transport, limit, _time, connection.Abort);
+        connection.Features.Set(limit);
+        connection.Transport = limited;
+        try
+        {
+            await next(connection);
+        }
+        finally
+        {
+            connection.Transport = transport;
+            // 处理结束后缓冲里可能还有没发出去的内容，对方不收的话连接会一直留着，也不算在连接数里。
+            // 不在这里等，免得占着名额
+            _ = AbortLaterAsync(connection, limit.Value);
+        }
+    }
+
+    /// <summary>早已正常关掉的连接再断一次没有影响。</summary>
+    private async Task AbortLaterAsync(ConnectionContext connection, TimeSpan delay)
+    {
+        await Task.Delay(delay, _time).ConfigureAwait(false);
+        connection.Abort();
     }
 
     private bool Allows(ConnectionContext connection) =>
