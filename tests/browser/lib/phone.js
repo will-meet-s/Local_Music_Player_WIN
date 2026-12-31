@@ -25,24 +25,28 @@ export class Phone {
     return found.url;
   }
 
-  async get(url, range) {
-    const { response } = await open(url, { headers: await this.headers(range && { Range: range }) });
+  async get(url, range, headers) {
+    const { response } = await open(url, { headers: headers ?? await this.headers(range && { Range: range }) });
     response.on('error', () => {});
     return response;
   }
 
   // 用户还没确认：读到响应头就断开。要在 3 秒以内，否则电脑会当成开始下载了
   async probe(url) {
+    // 向浏览器要 Cookie 在忙的机器上可能很久，这时电脑还没收到请求，不算在内
+    const headers = await this.headers();
     const began = Date.now();
-    const response = await this.get(url);
+    const response = await this.get(url, null, headers);
     if (response.statusCode !== 200) throw new Error(`读响应头：${response.statusCode}`);
     response.destroy();
     const took = Date.now() - began;
-    if (took > 2500) throw new Error(`脚本过了 ${took} 毫秒才断开，机器太忙，这次结果不算`);
     // 电脑发现断开以后仍应当是等待确认
     await sleep(200);
     const state = await this.state(url);
-    if (state !== 'waiting') throw new Error(`${took} 毫秒就断开了，电脑端的状态却是 ${state}`);
+    if (state === 'waiting') return;
+    // 3 秒从电脑收到请求算起，这边量到的只会更长：接近 3 秒时分不清是谁的问题
+    if (took > 2500) throw new Error(`脚本过了 ${took} 毫秒才断开，电脑端的状态是 ${state}：机器太忙，这次结果不算`);
+    throw new Error(`${took} 毫秒就断开了，电脑端的状态却是 ${state}`);
   }
 
   // 取一段，返回内容的哈希和长度
