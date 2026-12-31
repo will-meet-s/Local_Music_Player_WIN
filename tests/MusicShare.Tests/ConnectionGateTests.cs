@@ -1,6 +1,12 @@
 using System.IO.Pipelines;
 using System.Net;
+using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
+using Microsoft.Extensions.DependencyInjection;
 using MusicShare.Net;
 
 namespace MusicShare.Tests;
@@ -189,6 +195,82 @@ public sealed class ConnectionGateTests
         Assert.False(connection.Aborted);
         time.Advance(TimeSpan.FromMilliseconds(1));
         Assert.True(connection.ConnectionClosed.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)));
+    }
+
+    /// <summary>
+    /// 等着到点的计时器不能拖住已经处理完的连接：不用访问码反复连接、断开，每个都留到点就是几百 MB。
+    /// </summary>
+    [Fact]
+    public void HandledConnection_CanBeCollected_WhileItsTimerIsStillPending()
+    {
+        var time = new ManualTimeProvider();
+        var gate = Gate(new List<string>(), time);
+        var connection = HandleOne(gate);
+        Assert.True(time.HasTimer(TimeSpan.FromSeconds(15)));
+
+        for (var i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.False(connection.TryGetTarget(out _));
+    }
+
+    // 单独一个方法：返回后这里不再引用连接
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<ConnectionContext> HandleOne(ConnectionGate gate)
+    {
+        var connection = Connection("192.168.1.20", "192.168.1.77");
+        Assert.True(gate.RunAsync(connection, _ => Task.CompletedTask).IsCompletedSuccessfully);
+        return new WeakReference<ConnectionContext>(connection);
+    }
+
+    /// <summary>
+    /// 真的连接：处理结束时还有内容没发出去、对方不读。回收过以后到点仍然能断开。
+    /// </summary>
+    [Fact]
+    public async Task UnreadConnection_IsStillAbortedAfterACollection()
+    {
+        var time = new ManualTimeProvider();
+        var gate = new ConnectionGate(time, _ => { });
+        gate.Update(new[] { FakeAddresses.Loopback() });
+        var closed = new TaskCompletionSource();
+        ConnectionDelegate handler = async connection =>
+        {
+            connection.Features.Get<ResponseStallLimit>()!.Value = TimeSpan.FromMinutes(5);
+            connection.ConnectionClosed.Register(() => closed.TrySetResult());
+            // 分很多次写：一次写完的话系统可能整个收下，连接就直接正常关掉了
+            var chunk = new byte[256 * 1024];
+            for (var i = 0; i < 64; i++)
+            {
+                await connection.Transport.Output.WriteAsync(chunk);
+                await Task.Delay(2);
+            }
+        };
+
+        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
+        // 发送缓冲不设上限，对方不读时处理方也能写完返回
+        builder.Services.Configure<SocketTransportOptions>(o => o.MaxWriteBufferSize = null);
+        builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0,
+            listen => listen.Use(_ => connection => gate.RunAsync(connection, handler))));
+        await using var app = builder.Build();
+        await app.StartAsync();
+        using var client = new TcpClient { ReceiveBufferSize = 4 * 1024 };
+        await client.ConnectAsync(IPAddress.Loopback, new Uri(app.Urls.First()).Port);
+
+        await ServerFixture.WaitUntil(() => time.HasTimer(TimeSpan.FromMinutes(5)));
+        for (var i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        // 这时连接还挂着：没有发完
+        Assert.False(closed.Task.IsCompleted);
+
+        time.Advance(TimeSpan.FromMinutes(5));
+
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     /// <summary>每个来源 48 个；没通过网段检查的不计数。</summary>

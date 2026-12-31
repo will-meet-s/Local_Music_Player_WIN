@@ -83,6 +83,8 @@ internal sealed class ManualTimeProvider : TimeProvider
         {
             _disposed = true;
             DueAt = null;
+            // 真的计时器释放以后不再引用回调，回调引用的对象可以回收
+            lock (_owner._timers) _owner._timers.Remove(this);
         }
 
         public ValueTask DisposeAsync()

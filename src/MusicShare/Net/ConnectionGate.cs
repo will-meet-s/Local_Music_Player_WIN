@@ -138,15 +138,17 @@ internal sealed class ConnectionGate
             connection.Transport = transport;
             // 处理结束后缓冲里可能还有没发出去的内容，对方不收的话连接会一直留着，也不算在连接数里。
             // 不在这里等，免得占着名额
-            _ = AbortLaterAsync(connection, limit.Value);
+            // 只给弱引用：计时器拿着整个连接的话，不用访问码反复连接、断开就能让内存涨几百 MB。
+            // 还有内容没发完的连接系统自己引用着，到点照样取得到
+            _ = AbortLaterAsync(new WeakReference<ConnectionContext>(connection), limit.Value);
         }
     }
 
-    /// <summary>早已正常关掉的连接再断一次没有影响。</summary>
-    private async Task AbortLaterAsync(ConnectionContext connection, TimeSpan delay)
+    /// <summary>早已正常关掉的连接要么已经回收，要么再断一次也没有影响。</summary>
+    private async Task AbortLaterAsync(WeakReference<ConnectionContext> handled, TimeSpan delay)
     {
         await Task.Delay(delay, _time).ConfigureAwait(false);
-        connection.Abort();
+        if (handled.TryGetTarget(out var connection)) connection.Abort();
     }
 
     private bool Allows(ConnectionContext connection) =>
