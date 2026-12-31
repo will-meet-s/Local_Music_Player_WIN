@@ -234,15 +234,23 @@ internal sealed class TransferRegistry
         foreach (var transfer in aborted) transfer.Abort.Cancel();
     }
 
-    /// <summary>结束的记录留 10 分钟、最多 500 条。在锁里调用。</summary>
+    /// <summary>
+    /// 结束的记录留 10 分钟、最多 500 条。超过时删记录最多的会话里最旧的：一个设备刷不掉别人的结果。在锁里调用。
+    /// </summary>
     private void Trim()
     {
-        var ended = _transfers.Values
-            .Where(t => t.Ended.Task.IsCompleted)
-            .OrderByDescending(t => t.EndedAt)
-            .ToList();
         var oldest = _time.GetUtcNow() - KeepEnded;
-        for (var i = 0; i < ended.Count; i++)
-            if (i >= MaxEnded || ended[i].EndedAt <= oldest) _transfers.Remove(ended[i].Id);
+        var kept = new List<Transfer>();
+        foreach (var transfer in _transfers.Values.Where(t => t.Ended.Task.IsCompleted).ToList())
+        {
+            if (transfer.EndedAt <= oldest) _transfers.Remove(transfer.Id);
+            else kept.Add(transfer);
+        }
+        while (kept.Count > MaxEnded)
+        {
+            var drop = kept.GroupBy(t => t.Session).MaxBy(g => g.Count())!.MinBy(t => t.EndedAt)!;
+            _transfers.Remove(drop.Id);
+            kept.Remove(drop);
+        }
     }
 }

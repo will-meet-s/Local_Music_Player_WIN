@@ -130,22 +130,25 @@ internal sealed partial class DownloadApi
             return;
         }
         _downloads.Announce();
-        download.Hash = HashAsync(folder.Path, path);
+        download.Hash = HashAsync(folder.Path, download);
         await ShareApi.WriteJsonAsync(context, StatusCodes.Status200OK,
             new { url = $"/api/downloads/{id}/{Uri.EscapeDataString(Path.GetFileName(path))}" });
     }
 
-    private async Task<string?> HashAsync(string folder, string path)
+    private async Task<string?> HashAsync(string folder, Download download)
     {
         try
         {
-            var sha256 = await _hashes.GetAsync(new FileInfo(path), _closing, SafeOpen.RealDirectoryPath(folder));
+            // 取消、换文件夹后就不用算了：计算线程只有一个，别的设备还在排队
+            using var either = CancellationTokenSource.CreateLinkedTokenSource(_closing, download.Abort.Token);
+            var sha256 = await _hashes.GetAsync(new FileInfo(download.Path), either.Token,
+                SafeOpen.RealDirectoryPath(folder));
             _hashes.Save();
             return sha256;
         }
         catch (Exception)
         {
-            // 读不了或正在关闭：这次下载不记进下载记录
+            // 读不了、取消了或正在关闭：这次下载不记进下载记录
             return null;
         }
     }

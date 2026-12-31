@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -118,6 +119,36 @@ public sealed class DownloadTests : ServerFixture
     }
 
     private static string Range(long start, long end) => $"bytes={start}-{end - 1}";
+
+    /// <summary>
+    /// SEC-04：取消的下载不再占着算哈希的线程，别的设备的歌马上算得出来。
+    /// 24 个各 1 GB 的任务要是照样算，会超过 5 秒很多。
+    /// </summary>
+    [Fact]
+    public async Task CancelledDownloads_StopHashing_SoOthersGetTheirHashAtOnce()
+    {
+        using (var file = File.Create(Path.Combine(_music.Path, "大.flac"))) file.SetLength(1L << 30);
+        await Ready(("小.mp3", Small));
+        var big = await SongId("大.flac");
+        for (var i = 0; i < 24; i++)
+        {
+            var id = Browser.NewId();
+            Assert.Equal(HttpStatusCode.OK, (await Post(big, id)).Status);
+            var (cancelled, _) = await _browser.Json(HttpMethod.Post, $"api/transfers/{id}/cancel");
+            Assert.Equal(HttpStatusCode.OK, cancelled);
+        }
+        var other = await Login();
+        var small = await SongId("小.mp3", other);
+
+        var watch = Stopwatch.StartNew();
+        var (status, body) = await other.Json(HttpMethod.Post, "api/songs/hashes", new { ids = new[] { small } });
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"{watch.Elapsed.TotalSeconds:F1} 秒");
+        Assert.Equal(HttpStatusCode.OK, status);
+        using var document = JsonDocument.Parse(body);
+        Assert.Equal(Sha(Bytes("小.mp3", Small)),
+            document.RootElement.GetProperty("results")[0].GetProperty("sha256").GetString());
+    }
 
     [Fact]
     public async Task SentStaysCloseToWhatThePhoneReceived()

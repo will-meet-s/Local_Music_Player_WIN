@@ -118,7 +118,17 @@ internal sealed class DownloadRegistry
             download.Registered = download.LastSent = now;
             if (!_downloads.TryAdd(download.Id, download)) return false;
             while (_downloads.Count > MaxEntries)
-                _downloads.Remove(_downloads.Values.MinBy(d => d.LastSent)!.Id);
+            {
+                // 删记录最多的会话的：一个设备反复登记刷不掉别人的下载。先删已经结束的，再删最旧的
+                var drop = _downloads.Values.GroupBy(d => d.Session).MaxBy(g => g.Count())!
+                    .OrderByDescending(d => StateOf(d, now)
+                        is DownloadState.Done or DownloadState.Cancelled or DownloadState.Failed)
+                    .ThenBy(d => d.LastSent)
+                    // 时钟分辨不出先后时也不能删掉刚登记的这一条
+                    .ThenBy(d => d == download)
+                    .First();
+                _downloads.Remove(drop.Id);
+            }
             return true;
         }
     }
