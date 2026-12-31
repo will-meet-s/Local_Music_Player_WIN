@@ -4,12 +4,14 @@ on:
     branches: ['feature/**']
   pull_request:
     branches: ['feature/**', 'main']
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '10.0.x'
       - run: dotnet restore WinMusicPlayer.sln -p:Platform=x64
@@ -40,7 +42,7 @@ jobs:
   device-kit:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: 真机测试文件的生成脚本（自带的 PowerShell 5.1）
         shell: powershell
         run: tests/device-kit/test.ps1
@@ -49,15 +51,28 @@ jobs:
     needs: build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '10.0.x'
       - run: dotnet publish src/WinMusicPlayer -p:PublishProfile=win-x64
       - run: dotnet publish src/WinMusicPlayer -c Release -p:Platform=x64 -r win-x64 --self-contained true -p:PublishSingleFile=false -o publish/win-x64-folder
-      - uses: actions/upload-artifact@v4
+      - name: 检查打进包里的 .NET 运行时版本
+        shell: pwsh
+        run: |
+          # 运行时打在 exe 里，不随 Windows 更新：低于这个版本说明缺安全更新
+          $minimum = [version]'10.0.16'
+          $config = Get-Content publish/win-x64-folder/WinMusicPlayer.runtimeconfig.json -Raw | ConvertFrom-Json
+          $included = @($config.runtimeOptions.includedFrameworks)
+          foreach ($name in 'Microsoft.NETCore.App', 'Microsoft.AspNetCore.App') {
+            $found = @($included | Where-Object { $_.name -eq $name })
+            if ($found.Count -ne 1) { throw "包里没有 $name" }
+            Write-Output "::notice title=打进包里的运行时::$name $($found[0].version)"
+            if ([version]$found[0].version -lt $minimum) { throw "$name $($found[0].version) 低于 $minimum" }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: WinMusicPlayer-win-x64-folder
           path: publish/win-x64-folder/
@@ -81,7 +96,7 @@ jobs:
           $lines = @("提交：$(git rev-parse HEAD)", "构建时间（UTC）：$((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'))", "", "包含的提交（037b909 之后）：")
           $lines += git log --oneline 037b909..HEAD
           $lines | Set-Content -Encoding utf8 publish/manifest/本包包含.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: WinMusicPlayer-win-x64-single
           path: |

@@ -4,6 +4,8 @@ on:
   push:
     branches: ['feature/**']
     paths: ['src/MusicShare/**', 'src/MusicCore/**', 'tests/browser/**', 'tests/MusicShare.TestHost/**', '.github/workflows/browser-tests.yml']
+permissions:
+  contents: read
 jobs:
   browser:
     runs-on: windows-latest
@@ -18,11 +20,11 @@ jobs:
       # 放在 C 盘：检出代码的盘剩余空间不一定够
       WMP_TEST_TEMP: C:\wmp-browser-tests
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '10.0.x'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: dotnet build tests/MusicShare.TestHost -c Release
