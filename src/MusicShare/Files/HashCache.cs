@@ -132,6 +132,8 @@ internal sealed class HashCache : IDisposable
             {
                 // 交给等结果的一方处理，这个线程不能退出
                 job.Result.TrySetException(e);
+                // 调用方可能已经取消、不再等了。读一次标记为已处理，回收时就不会当成没人处理的异常
+                _ = job.Result.Task.Exception;
             }
         }
     }
