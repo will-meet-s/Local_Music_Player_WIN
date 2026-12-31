@@ -89,6 +89,62 @@ public sealed class SonglistDetailViewModelMetadataTests : IDisposable
         Assert.Equal(new[] { false, true }, vm.Displayed.Select(t => t.MetadataLoaded));
     }
 
+    /// <summary>
+    /// 读得太久的那首不再等，接着读下一首（设计 v1.3.17）。歌单里缓存的歌名保留着：超时不代表文件坏了，
+    /// 清掉就找不回来了。
+    /// </summary>
+    [Fact]
+    public async Task LoadMetadataAsync_SlowSong_IsLeftAfter30Seconds_AndKeepsItsCache()
+    {
+        var slow = Path.Combine(_dir, "slow.mp3");
+        var good = Path.Combine(_dir, "good.mp3");
+        File.WriteAllText(slow, "x");
+        File.WriteAllText(good, "x");
+        var service = new SonglistService(_dir);
+        await service.LoadAllAsync();
+        var id = (await service.CreateAsync("测试歌单")).Value!.Id;
+        await service.AddTracksAsync(id, new[]
+        {
+            new Track(slow) { Title = "慢的旧标题" },
+            new Track(good) { Title = "好的旧标题" },
+        });
+
+        var time = new ManualTimeProvider();
+        var reader = new MetadataReader(time);
+        using var stuck = new ManualResetEventSlim();
+        var reads = 0;
+        Func<string, Track> load = path =>
+        {
+            if (path == slow)
+            {
+                Interlocked.Increment(ref reads);
+                stuck.Wait(TimeSpan.FromSeconds(30));
+            }
+            return new Track(path) { Title = "读到的标题", MetadataLoaded = true };
+        };
+        var catalog = new TrackCatalog();
+        try
+        {
+            using var vm = new SonglistDetailViewModel(service, catalog, id) { Reader = reader, LoadMetadata = load };
+            var loading = vm.LoadMetadataAsync();
+            for (var i = 0; i < 500 && !(Volatile.Read(ref reads) == 1 && time.Waiting == 1); i++) await Task.Delay(10);
+
+            time.Advance(TimeSpan.FromSeconds(30));
+            await loading.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(new[] { "慢的旧标题", "读到的标题" }, service.GetEntries(id).Select(e => e.Title));
+            Assert.All(vm.Displayed, t => Assert.True(t.MetadataLoaded));
+
+            using var again = new SonglistDetailViewModel(service, catalog, id) { Reader = reader, LoadMetadata = load };
+            await again.LoadMetadataAsync();
+            Assert.Equal(1, Volatile.Read(ref reads));
+        }
+        finally
+        {
+            stuck.Set();
+        }
+    }
+
     [Fact]
     public async Task LoadMetadataAsync_Cancellation_StillThrows()
     {

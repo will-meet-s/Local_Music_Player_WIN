@@ -3,6 +3,7 @@ using System.Collections.Specialized;
 using MusicCore.Library;
 using MusicCore.Models;
 using MusicCore.Playback;
+using MusicCore.Songlists;
 using MusicCore.ViewModels;
 using NAudio.Wave;
 using Xunit;
@@ -410,6 +411,53 @@ public sealed class PlayerViewModelUploadTests : IDisposable
         _ui.PumpUntil(() => vm.LibraryCount == 3 && vm.Library.Count(t => t.Title == "读到了") == 2);
 
         Assert.False(vm.Library.Single(t => Path.GetFileName(t.Path) == "a.wav").MetadataLoaded);
+    });
+
+    // ── 读得太久的歌（设计 v1.3.17）──
+
+    [Fact]
+    public void SongThatTakesTooLong_IsLeftAfter30Seconds_AndNotReadAgain() => OnUi(() =>
+    {
+        var time = new ManualTimeProvider();
+        using var stuck = new ManualResetEventSlim();
+        var log = new ConcurrentQueue<string>();
+        SonglistService.Diagnostic = (_, message) => log.Enqueue(message);
+        var reads = 0;
+        try
+        {
+            var vm = Create();
+            vm.Reader = new MetadataReader(time);
+            vm.LoadMetadata = path =>
+            {
+                if (Path.GetFileName(path) == "a.wav")
+                {
+                    Interlocked.Increment(ref reads);
+                    stuck.Wait(TimeSpan.FromSeconds(30));
+                }
+                return new Track(path) { Title = "读到了", MetadataLoaded = true };
+            };
+            Wav("a.wav");
+            Wav("b.wav");
+            vm.Scan(_music);
+            _ui.PumpUntil(() => Volatile.Read(ref reads) == 1 && time.Waiting == 1);
+            Assert.DoesNotContain(vm.Library, t => t.MetadataLoaded);
+
+            time.Advance(TimeSpan.FromSeconds(30));
+            _ui.PumpUntil(() => vm.Library.All(t => t.MetadataLoaded));
+
+            Assert.Equal(new[] { "a", "读到了" }, Names(vm.Library));
+            Assert.Contains("[Metadata] TimeoutException", log);
+
+            vm.Scan(_music);
+            _ui.PumpUntil(() => !vm.IsScanning);
+            _ui.Drain();
+            Assert.Equal(1, Volatile.Read(ref reads));
+        }
+        finally
+        {
+            stuck.Set();
+            SonglistService.Diagnostic = null;
+        }
     });
 
     // ── 辅助 ──

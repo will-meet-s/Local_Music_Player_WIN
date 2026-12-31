@@ -143,6 +143,7 @@ public static class MetadataLoader
         var result = new ReplayGain(gain, peak);
         return result.IsEmpty ? null : result;
     }
+
     /// <summary>TagLib 读文件经过这里：栈快用完或读得太多时抛出可以捕获的异常。</summary>
     private sealed class GuardedFile : TagLib.File.IFileAbstraction
     {

@@ -35,6 +35,9 @@ public sealed class SonglistDetailViewModel : ObservableObject, IDisposable
     /// <summary>单测用：让读取元数据出错。</summary>
     internal Func<string, Track> LoadMetadata { get; set; } = MetadataLoader.Load;
 
+    /// <summary>单测用：换掉计时。</summary>
+    internal MetadataReader Reader { get; set; } = MetadataReader.Shared;
+
     /// <summary>过滤后的结果，保持歌单里的顺序（T-012 方案 §1：不排序）。</summary>
     public ObservableCollection<Track> Displayed => _displayed;
 
@@ -141,12 +144,17 @@ public sealed class SonglistDetailViewModel : ObservableObject, IDisposable
             var beforeAlbum = track.Album;
             var beforeDuration = track.Duration;
 
-            bool exists;
             Track? loaded;
             try
             {
-                (exists, loaded) = await Task.Run<(bool Exists, Track? Loaded)>(() =>
-                    File.Exists(track.Path) ? (true, LoadMetadata(track.Path)) : (false, null), token);
+                if (!await Task.Run(() => File.Exists(track.Path), token)) continue;
+                loaded = await Reader.ReadAsync(track, LoadMetadata, token);
+            }
+            catch (TimeoutException)
+            {
+                // 歌单里缓存的歌名、歌手保留：超时不代表文件坏了，清掉就找不回来了
+                SonglistService.Diagnostic?.Invoke("Metadata", "[Metadata] TimeoutException");
+                continue;
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -155,9 +163,10 @@ public sealed class SonglistDetailViewModel : ObservableObject, IDisposable
                 continue;
             }
             if (token.IsCancellationRequested) return;
-            if (!exists) continue;
+            // 超时还没读完的线程太多，这首留到下次打开
+            if (loaded is null) continue;
 
-            CopyMetadata(from: loaded!, to: track);
+            CopyMetadata(from: loaded, to: track);
 
             if (track.Title != beforeTitle || track.Artist != beforeArtist ||
                 track.Album != beforeAlbum || Math.Abs(track.Duration - beforeDuration) > 0.001)

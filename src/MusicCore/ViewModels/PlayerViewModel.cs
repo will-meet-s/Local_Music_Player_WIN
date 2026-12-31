@@ -648,6 +648,9 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
     /// <summary>单测用：放慢读取元数据，或让它出错。</summary>
     internal Func<string, Track> LoadMetadata { get; set; } = MetadataLoader.Load;
 
+    /// <summary>单测用：换掉计时。和歌单页共用一个，限制的是整个程序的读取线程数。</summary>
+    internal MetadataReader Reader { get; set; } = MetadataReader.Shared;
+
     // MARK: - 曲库扫描
 
     /// <summary>App 启动后调用：若上次的文件夹仍存在则自动重扫。</summary>
@@ -870,15 +873,20 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
     }
 
     /// <summary>
-    /// 读一首歌的元数据并就地填上。读取出任何错都只记一笔：网页传来的文件可能根本不是音频，
-    /// 不能因为它让后面的歌读不到（MPC-750 设计 4.5 第 8 步）。
+    /// 读一首歌的元数据并就地填上。读取出任何错都只记一笔，最多等 30 秒：网页传来的文件可能根本不是音频，
+    /// 不能因为它让后面的歌读不到（MPC-750 设计 4.5 第 8 步、v1.3.17）。
     /// </summary>
     private async Task ReadMetadataAsync(Track track, CancellationToken token)
     {
-        Track loaded;
+        Track? loaded;
         try
         {
-            loaded = await Task.Run(() => LoadMetadata(track.Path), token);
+            loaded = await Reader.ReadAsync(track, LoadMetadata, token);
+        }
+        catch (TimeoutException)
+        {
+            SonglistService.Diagnostic?.Invoke("Metadata", "[Metadata] TimeoutException");
+            return;
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -887,7 +895,8 @@ public sealed class PlayerViewModel : ObservableObject, IDisposable, ISonglistsH
             return;
         }
 
-        if (token.IsCancellationRequested) return;
+        // 为 null：超时还没读完的线程太多，这首留到下次
+        if (token.IsCancellationRequested || loaded is null) return;
         CopyMetadata(from: loaded, to: track);
         OnMetadataLoaded(track);
     }
