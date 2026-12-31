@@ -1,6 +1,6 @@
 # 网页传歌的自动测试（MPC-750）
 
-用真的浏览器打开网页，连接真的宿主进程（`tests/MusicShare.TestHost`）。用例名里的编号对应测试用例 v1.9。
+用真的浏览器打开网页，连接真的宿主进程（`tests/MusicShare.TestHost`）。用例名里的编号对应测试用例 v2.0。
 
 ```
 dotnet build tests/MusicShare.TestHost -c Release
@@ -22,19 +22,19 @@ npm test -- --test-name-pattern=TC-750-200      # 只跑一条
 
 ## 不在浏览器里跑的用例
 
-这 52 条由 `MusicShare.Tests`、`MusicCore.Tests`（`PlayerViewModelUploadTests`）、`tests/web/core.test.js` 和 `build.yml` 检查，每次推送都在 CI 上运行。一条用例对应几个测试时，全部通过才算通过。
+这 72 条由 `MusicShare.Tests`、`MusicCore.Tests`、`tests/web/core.test.js` 和 `build.yml` 检查，每次推送都在 CI 上运行。一条用例对应几个测试时，全部通过才算通过。
 
 | 用例编号（TC-750-） | 测试名 |
 |---|---|
 | 006 | `CaseStepTests.Process_ListensOnlyOnTheShownPort_AndOnlyWhileOn`<br>`ServerTests.Listening_OnlyWhileOn` |
 | 019 | `LanAddressProviderTests.MixedAdapters_OnlyLanAddressesAreShown_WithTheirNetworkNames` |
-| 022 | `ServerTests.BusyPort_MovesToAnother_AndReturnsOnceItIsFree` |
+| 022 | `ServerTests.BusyPort_MovesToAnother_AndReturnsOnceItIsFree`<br>`CaseGapTests.ReturningToTheOriginalPort_StillServesThePage` |
 | 023 | `ServerTests.NoPortAtAll_FailsWithPortUnavailable_AndStaysOff`<br>`ShareTextsTests.ForStartError_EveryError_HasItsOwnChineseTextWithoutErrorCodes` |
 | 026 | `ConnectionGateTests.OnlySameSubnetSourcesAreAllowed` |
 | 027 | `ConnectionGateTests.SubnetBoundaries` |
 | 028 | `CaseStepTests.EveryIpv6AddressOfThisComputer_IsRefused`<br>`ConnectionGateTests.Ipv6Sources_AreRejected`<br>`ServerTests.Ipv6_IsNotListened` |
 | 034 | `QrMatrixTests.TheCodeReadsBackAsTheAddress` |
-| 039 | `AuthApiTests.EverythingButTheTwoPublicApis_NeedsASession` |
+| 039 | `AuthApiTests.EverythingButTheTwoPublicApis_NeedsASession`<br>`CaseGapTests.WithoutASession_RealSongsAndRunningTransfers_AreOutOfReach` |
 | 042 | `AuthApiTests.WrongCodes_CountDown_ThenLock`<br>`AuthTests.FourWrongThenRight_IsAccepted_AndTheCountStartsOver`<br>`AuthTests.FifthWrong_LocksThatDeviceForFiveMinutes` |
 | 043 | `AuthApiTests.GlobalLimit_RefusesNewDevices_ButNotLoggedInOnes`<br>`CaseStepTests.WhileOthersAreLocked_ALoggedInDeviceListsAndDownloads` |
 | 044 | `AuthApiTests.GlobalLimit_RefusesNewDevices_ButNotLoggedInOnes`<br>`AuthTests.ThirtyWrongWithinTenMinutes_RefusesEveryDeviceForTenMinutes`<br>`CaseStepTests.WhileOthersAreLocked_ALoggedInDeviceListsAndDownloads` |
@@ -78,6 +78,26 @@ npm test -- --test-name-pattern=TC-750-200      # 只跑一条
 | 165 | `CaseStepTests.AfterRestarting_LoggingInAgain_DownloadsNormally`<br>`DownloadTests.Address_WorksOnlyForTheSessionThatAskedForIt` |
 | 166 | `core.test.js`：「① 电脑 Chrome、Edge 在 Windows、macOS、Chrome OS 上直接存入」「② Linux 上用鼠标的 Chrome、Edge 直接存入」「③～⑦ 其他情况由浏览器自己下载」 |
 | 183 | `DownloadTests.SwitchingFolder_WhileWaiting_VoidsTheAddress`<br>`DownloadTests.ActiveTransfers_DropsWhenTheWaitTimesOut` |
+| 203 | `ConnectionLimitTests.OneSource_GetsAtMost48Connections_AndOthersAreUnaffected`<br>`ConnectionLimitTests.ReachingTheLimit_IsLoggedOncePerMinute`<br>`ConnectionGateTests.EachSource_IsLimitedSeparately` |
+| 204 | `SecurityCaseTests.WhileOneDeviceHoldsItsConnections_AnotherUsesThePageNormally` |
+| 205 | `SecurityCaseTests.AllSourcesTogether_GetAtMost200Connections` |
+| 206 | `ConnectionLimitTests.ResponsesNotBeingRead_DisconnectAfter15Seconds`<br>`ConnectionGateTests.StalledWrite_IsAbortedAfterTheLimit`<br>`ConnectionGateTests.WriteThatGoesThrough_StopsTheTimer` |
+| 207 | `IdleConnectionTests.IdleConnections_AreClosedAfter30Seconds` |
+| 208 | `DownloadTests.PausedForFourMinutes_ThenResumed_IsComplete`<br>`DownloadTests.UnreadTailAfterTheRequestEnded_SurvivesAOneMinutePause` |
+| 209 | `ConnectionGateTests.AfterTheConnectionIsHandled_ItIsAbortedOnceTheLimitPasses`<br>`ConnectionGateTests.HandledConnection_CanBeCollected_WhileItsTimerIsStillPending`<br>`ConnectionGateTests.UnreadConnection_IsStillAbortedAfterACollection` |
+| 210 | `JsonInputTests.Login_AnswersBadFormat_AndDoesNotCountAsAWrongCode` |
+| 211 | `JsonInputTests.OtherEndpoints_AnswerBadRequest_WithoutLogging` |
+| 212 | `UploadTests.RepeatedServerErrors_AreLoggedOncePerMinute`<br>`LogLimiterTests.SameKey_IsAllowedOncePerMinute`<br>`LogLimiterTests.RemembersAtMost256Keys` |
+| 213 | `MetadataStackTests.DeeplyNestedMp4Boxes_OnlyShowTheFileName`<br>`MetadataStackTests.DeeplyNestedChapterFrames_OnlyShowTheFileName`<br>`MetadataStackTests.DeeplyNestedWmaHeaderExtensions_OnlyShowTheFileName` |
+| 214 | `MetadataLimitTests`（6 个测试）<br>`MetadataStackTests.OrdinaryChapters_DoNotGetInTheWay` |
+| 215 | `PlayerViewModelUploadTests.SongThatTakesTooLong_IsLeftAfter30Seconds_AndNotReadAgain`<br>`MetadataReaderTests.AfterThirtySeconds_ItStopsWaiting_AndTheTrackCountsAsRead` |
+| 216 | `SonglistDetailViewModelMetadataTests.LoadMetadataAsync_SlowSong_IsLeftAfter30Seconds_AndKeepsItsCache` |
+| 217 | `MetadataReaderTests.AtMostFourThreads_TheFifthReadWaitsForATurn`<br>`MetadataReaderTests.WithFourStuckReads_TheNextIsNotStarted_UntilOneFinishes`<br>`MetadataReaderTests.FailureAfterTheTimeout_LeavesNoUnobservedException`<br>`MetadataReaderTests.ReadsRunOnBackgroundThreadsBelowNormalPriority` |
+| 218 | `SecurityCaseTests.AfterAnotherDeviceCancels505Downloads_AWaitingOneStillDelivers`<br>`DownloadRegistryTests`（3 个测试）<br>`TransferRegistryTests.OneSessionFillingTheTable_DoesNotPushOutAnotherSessionsResult` |
+| 219 | `DownloadTests.CancelledDownloads_StopHashing_SoOthersGetTheirHashAtOnce` |
+| 220 | `LanAddressProviderTests.CorporateVpnAdapters_AreExcludedByDescription`<br>`LanAddressProviderTests.LanVirtualAdapters_AreStillShown` |
+| 221 | `HashCacheTests.CancelledHash_LeavesNoUnobservedException` |
+| 222 | `build.yml` 的步骤「检查打进包里的 .NET 运行时版本」 |
 
 - 066、067 用 100 MB 的文件代替用例里的 1 GB，164 第 7 步用 8 MB：结果和文件大小无关。
 - 069 的 250 个汉字只能在 Windows 上测（Linux 的文件名最长 255 字节），本机显示为「已跳过」。
