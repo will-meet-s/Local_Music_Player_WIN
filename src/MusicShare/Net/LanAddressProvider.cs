@@ -29,7 +29,13 @@ internal sealed class LanAddressProvider : ILanAddressProvider
 {
     private const NetworkInterfaceType ProprietaryVirtual = (NetworkInterfaceType)53;
 
-    private static readonly string[] VpnMarks = { "TAP-", "Wintun", "WireGuard", "Tailscale", "ZeroTier", "VPN" };
+    // 认公司 VPN 客户端的虚拟网卡。不用 Virtual 这样的宽泛词：Hyper-V 外部交换机和电脑开的热点也带它。
+    private static readonly string[] VpnMarks =
+    {
+        "TAP-", "Wintun", "WireGuard", "Tailscale", "ZeroTier", "VPN",
+        "AnyConnect", "Cisco Secure Client", "PANGP", "GlobalProtect", "Fortinet", "Juniper Networks Virtual",
+        "Pulse Secure", "Check Point Virtual", "SonicWall", "NordLynx", "Hamachi", "Sangfor", "Zscaler", "SoftEther"
+    };
 
     private readonly INicSource _nics;
     private readonly object _sync = new();

@@ -44,6 +44,32 @@ public sealed class LanAddressProviderTests
     public void VpnAdapters_AreExcludedByDescription(string description) =>
         Assert.Empty(Shown(Nic("x", "10.0.0.2", description: description)));
 
+    /// <summary>SEC-05：设计 v1.3.16 补充的每个关键字一条。描述是按关键字拼的示例。</summary>
+    [Theory]
+    [InlineData("Cisco AnyConnect Virtual Miniport Adapter for Windows x64")]
+    [InlineData("Cisco Secure Client Virtual Miniport Adapter")]
+    [InlineData("PANGP Virtual Ethernet Adapter Secure")]
+    [InlineData("GlobalProtect Adapter")]
+    [InlineData("Fortinet Virtual Ethernet Adapter (NDIS 6.30)")]
+    [InlineData("Juniper Networks Virtual Adapter")]
+    [InlineData("Pulse Secure Adapter")]
+    [InlineData("Check Point Virtual Network Adapter For Endpoint")]
+    [InlineData("SonicWall NetExtender Adapter")]
+    [InlineData("NordLynx Tunnel")]
+    [InlineData("LogMeIn Hamachi Virtual Ethernet Adapter")]
+    [InlineData("Sangfor SSL Adapter")]
+    [InlineData("Zscaler Network Adapter 1.0.2.0")]
+    [InlineData("SoftEther Virtual Adapter")]
+    public void CorporateVpnAdapters_AreExcludedByDescription(string description) =>
+        Assert.Empty(Shown(Nic("x", "10.0.0.2", description: description)));
+
+    /// <summary>SEC-05：关键字里没有 Virtual 这样的宽泛词，Hyper-V 外部交换机和电脑开的热点照常提供服务。</summary>
+    [Theory]
+    [InlineData("Hyper-V Virtual Ethernet Adapter", true)]
+    [InlineData("Microsoft Wi-Fi Direct Virtual Adapter", false)]
+    public void LanVirtualAdapters_AreStillShown(string description, bool gateway) =>
+        Assert.Single(Shown(Nic("x", "10.0.0.2", gateway: gateway, description: description)));
+
     [Theory]
     [InlineData(NetworkInterfaceType.Ppp)]
     [InlineData(NetworkInterfaceType.Tunnel)]
