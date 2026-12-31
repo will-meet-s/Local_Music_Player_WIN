@@ -139,8 +139,9 @@ public sealed class ConnectionLimitTests : ServerFixture
 
         _time.Advance(TimeSpan.FromMilliseconds(1));
 
+        // 走到这里说明 10 秒内断开了。下限是 0：电脑端用复位断开时，Windows 会丢掉这边还没读的内容
         var responses = await CountResponses(tls);
-        Assert.InRange(responses, 1, requests - 1);
+        Assert.InRange(responses, 0, requests - 1);
         await sending.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
