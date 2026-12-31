@@ -835,7 +835,7 @@ public sealed class DownloadTests : ServerFixture
         var download = await Register("a.mp3");
         await Probe(download);
         var away = _music.Path + "-away";
-        Directory.Move(_music.Path, away);
+        await MoveOnceFree(_music.Path, away);
         try
         {
             Assert.Equal((HttpStatusCode.ServiceUnavailable, "{\"error\":\"folder_unavailable\"}"),
@@ -851,6 +851,26 @@ public sealed class DownloadTests : ServerFixture
         // 插回来后同一个地址还能用
         await Fetch(download);
         Assert.Equal("done", await State(download));
+    }
+
+    /// <summary>
+    /// 登记下载后，后台线程还要读这个文件算哈希。Windows 不让给里面有打开着的文件的文件夹改名，读完就行了。
+    /// </summary>
+    private static async Task MoveOnceFree(string from, string to)
+    {
+        var waited = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                Directory.Move(from, to);
+                return;
+            }
+            catch (IOException) when (waited.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                await Task.Delay(10);
+            }
+        }
     }
 
     [Theory]
